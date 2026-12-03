@@ -28,6 +28,7 @@ import { CashierBeverageCategoryView } from './components/sdm/CashierBeverageCat
 import { MaintenanceScheduleView } from './components/maintenance/MaintenanceScheduleView';
 import { GoogleReviewView } from './components/reviews/GoogleReviewView';
 import { MonitoringSuhuView } from './components/iot/MonitoringSuhuView';
+import { StockOpnameView } from './components/stock/StockOpnameView';
 import { SettingsModal } from './components/settings/SettingsModal';
 
 function getTodayDateString(): string {
@@ -415,6 +416,17 @@ export default function App() {
                 <BopoView
                   currentUser={currentUser}
                   selectedDate={selectedDate}
+                />
+              )}
+
+              {/* Stock & Opname Submenus */}
+              {activeMenu.startsWith('stock_') && isMenuAllowedForUser(currentUser, activeMenu) && (
+                <StockOpnameView
+                  currentUser={currentUser}
+                  activeMenu={activeMenu}
+                  selectedDate={selectedDate}
+                  onDateChange={setSelectedDate}
+                  onNavigate={handleMenuChange}
                 />
               )}
 

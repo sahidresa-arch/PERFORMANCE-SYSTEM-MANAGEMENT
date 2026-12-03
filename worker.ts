@@ -86,11 +86,11 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
     return (Number(a?.showNumber) || 0) - (Number(b?.showNumber) || 0);
   });
 
-  if (isDelta && baseList.length > 240) {
-    return baseList.slice(-240);
+  if (isDelta && baseList.length > 2600) {
+    return baseList.slice(-2600);
   }
-  if (!isDelta && baseList.length > 3000) {
-    return baseList.slice(-3000);
+  if (!isDelta && baseList.length > 8000) {
+    return baseList.slice(-8000);
   }
   return baseList;
 }
@@ -105,8 +105,11 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     ? incomingRow.updated_at
     : existingRow.updated_at;
 
+  const isPerDateInspRow = rowId.startsWith('__INSP_DATE_');
   const isInspectionRow =
-    rowId === '__SYSTEM_SYNC_INSPECTIONS__' || rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__';
+    rowId === '__SYSTEM_SYNC_INSPECTIONS__' ||
+    rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' ||
+    isPerDateInspRow;
 
   const getCanonicalKey = (item: any): string => {
     if (!item || typeof item !== 'object') return '';
@@ -122,7 +125,7 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     return item.id ? String(item.id) : '';
   };
 
-  if (MERGE_BY_ID_ROWS.has(rowId)) {
+  if (MERGE_BY_ID_ROWS.has(rowId) || isPerDateInspRow) {
     const mergedMap = new Map<string, any>();
     for (const item of existingRow.shows) {
       const key = getCanonicalKey(item);
@@ -144,7 +147,7 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
       }
     }
     let finalShows = Array.from(mergedMap.values());
-    if (isInspectionRow) {
+    if (rowId === '__SYSTEM_SYNC_INSPECTIONS__' || rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
       finalShows = sortAndBoundInspectionShows(finalShows, rowId.endsWith('_DELTA__'));
     } else if (rowId.endsWith('_DELTA__') && finalShows.length > 150) {
       finalShows = finalShows.slice(-150);
@@ -609,7 +612,7 @@ export default {
 
               // Atomic Server-Side Cross-Merge: Whenever _DELTA__ is saved, immediately merge into Master row as well
               // so no show is ever lost even if the client browser closes immediately or only sends a 2KB delta!
-              if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
+              if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || id.startsWith('__INSP_DATE_')) {
                 const masterId = '__SYSTEM_SYNC_INSPECTIONS__';
                 const masterExisting = targetTable[masterId] || {
                   id: masterId,

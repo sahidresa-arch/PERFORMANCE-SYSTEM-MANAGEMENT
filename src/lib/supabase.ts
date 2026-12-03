@@ -228,7 +228,8 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
   if (
     Array.isArray(older.shows) &&
     Array.isArray(newer.shows) &&
-    String(newer.id || '').startsWith('__SYSTEM_SYNC_')
+    (String(newer.id || '').startsWith('__SYSTEM_SYNC_') ||
+      String(newer.id || '').startsWith('__INSP_DATE_'))
   ) {
     const firstSample = newer.shows[0] || older.shows[0];
     if (
@@ -435,14 +436,17 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
       hasWarmInternalMeta &&
       Date.now() - lastSupabaseMetaPollAt < 15000;
 
+    const isPerDateInspectionQuery =
+      likeFilter?.col === 'id' && likeFilter.pattern.startsWith('__INSP_DATE_');
+
     const fetchSupa = async () => {
       if (!rawSupabase) return null;
       // Stop hammering Supabase Cloud for 5 minutes when billing/egress quota (HTTP 402) is active
       if (Date.now() < supabaseBillingBlockedUntil) {
         return null;
       }
-      // Only honor general circuit-breaker backoff if Internal Server has warm data; on Static Workers (where internalRes is null), never lock out Supabase
-      if (!forceBypassSupaMetaSkip && hasWarmInternalData && Date.now() < quotaBackoffUntil) {
+      // Only honor general circuit-breaker backoff if Internal Server has warm data; on Static Workers or per-date inspection pulls, still query Supabase
+      if (!forceBypassSupaMetaSkip && !isPerDateInspectionQuery && hasWarmInternalData && Date.now() < quotaBackoffUntil) {
         return null;
       }
       try {
@@ -644,7 +648,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                 (r) =>
                   r &&
                   typeof r.id === 'string' &&
-                  r.id.startsWith('__SYSTEM_SYNC_') &&
+                  (r.id.startsWith('__SYSTEM_SYNC_') || r.id.startsWith('__INSP_DATE_')) &&
                   Array.isArray(r.shows)
               )
               .map((r) => String(r.id));
@@ -666,7 +670,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
               if (fetchErr) {
                 if (isQuotaOrBillingError(fetchErr)) {
                   supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
-                  return { data: null, error: fetchErr };
+                  return { data: null, error: fetchErr, cloudSynced: false };
                 }
                 listToSave = listToSave.filter(
                   (r) =>
@@ -674,7 +678,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                     r?.id !== '__SYSTEM_SYNC_DAILY_SALES__'
                 );
                 if (listToSave.length === 0) {
-                  return { data: null, error: null };
+                  return { data: null, error: fetchErr, cloudSynced: false };
                 }
               } else {
                 const existingMap = new Map<string, any>();
@@ -682,7 +686,14 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                   if (ex && ex.id) existingMap.set(String(ex.id), ex);
                 }
                 listToSave = listToSave.map((inc) => {
-                  if (!inc || !inc.id || !String(inc.id).startsWith('__SYSTEM_SYNC_')) return inc;
+                  if (
+                    !inc ||
+                    !inc.id ||
+                    (!String(inc.id).startsWith('__SYSTEM_SYNC_') &&
+                      !String(inc.id).startsWith('__INSP_DATE_'))
+                  ) {
+                    return inc;
+                  }
                   const prev = existingMap.get(String(inc.id));
                   if (!prev) return inc;
                   const merged = mergeSyncRowObjects(prev, inc);
@@ -699,19 +710,19 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
             if (isQuotaOrBillingError(res?.error)) {
               supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
             }
-            return res;
+            return { ...res, cloudSynced: !res?.error };
           }
 
           const res = await rawSupabase.from(table).upsert(records, options);
           if (isQuotaOrBillingError(res?.error)) {
             supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
           }
-          return res;
+          return { ...res, cloudSynced: !res?.error };
         } catch (err) {
           if (isQuotaOrBillingError(err)) {
             supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
           }
-          return { data: null, error: null };
+          return { data: null, error: err, cloudSynced: false };
         }
       };
 
@@ -731,15 +742,15 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           returnFull: table === 'cinema_occupancy',
         });
         if (internalRes.ok) {
-          return { data: internalRes.data, error: null };
+          return { data: internalRes.data, error: null, cloudSynced: false };
         }
         return await upsertToRawSupabaseSafely();
       }
 
       const supaWithTimeout = Promise.race([
         upsertToRawSupabaseSafely(),
-        new Promise<{ data: null; error: null }>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: null }), 10000)
+        new Promise<{ data: null; error: any; cloudSynced: boolean }>((resolve) =>
+          setTimeout(() => resolve({ data: null, error: { message: 'timeout' }, cloudSynced: false }), 10000)
         ),
       ]);
 
@@ -755,13 +766,17 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
 
       const internalRes =
         internalSettled.status === 'fulfilled' ? internalSettled.value : { ok: false, data: null };
-      const supaRes =
-        supaSettled.status === 'fulfilled' ? supaSettled.value : { data: null, error: null };
+      const supaRes: any =
+        supaSettled.status === 'fulfilled'
+          ? supaSettled.value
+          : { data: null, error: { message: 'rejected' }, cloudSynced: false };
+
+      const cloudSynced = Boolean(rawSupabase && supaRes?.cloudSynced === true);
 
       if (internalRes.ok) {
-        return { data: internalRes.data, error: null };
+        return { data: internalRes.data, error: null, cloudSynced };
       }
-      return supaRes;
+      return { ...supaRes, cloudSynced };
     },
   };
 
@@ -1657,9 +1672,11 @@ function normalizeInspectionItem(item: any): ToiletInspectionRecord | null {
  * Sinkronisasi Satu Record Card Inspection ke Supabase & Edge Sync Engine
  * (Delta Instan Hanya untuk Outlet & Tanggal Aktif + Lightweight Additive Master Sync)
  */
-export async function syncInspectionToSupabase(record: ToiletInspectionRecord): Promise<boolean> {
+export async function syncInspectionToSupabaseDetailed(
+  record: ToiletInspectionRecord
+): Promise<{ saved: boolean; cloudSynced: boolean }> {
   const client = getSupabase();
-  if (!client || !record) return false;
+  if (!client || !record) return { saved: false, cloudSynced: false };
 
   try {
     const nowIso = new Date().toISOString();
@@ -1667,19 +1684,16 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
       ...record,
       updatedAt: (record as any).updatedAt || nowIso,
     });
-    if (!normalizedRecord) return false;
+    if (!normalizedRecord) return { saved: false, cloudSynced: false };
 
     const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-    // Prune any stale historical dates (> 3 days old) from in-memory delta map so they never evict today's shows
     for (const [k, v] of recentInspectionsDeltaMap.entries()) {
       if (v && v.date && v.date < threeDaysAgo) {
         recentInspectionsDeltaMap.delete(k);
       }
     }
 
-    // 1. Seed Delta Buffer HANYA dengan data inspeksi dari outlet DAN tanggal yang SAMA (Show 1 s/d Show 5 hari ini)
-    // JANGAN memasukkan tanggal historis lama dari outlet yang sama karena akan memenuhi kuota 150 item _DELTA__!
     const localList = StorageService.getInspections();
     const sameOutletAndDateShows = localList.filter(
       (l) => l && l.date === normalizedRecord.date && l.outletId === normalizedRecord.outletId
@@ -1694,7 +1708,6 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
     recentInspectionsDeltaMap.delete(normalizedRecord.id);
     recentInspectionsDeltaMap.set(normalizedRecord.id, normalizedRecord);
 
-    // Sort chronologically by date & updatedAt and cap at 200 recent items
     const sortedDelta = Array.from(recentInspectionsDeltaMap.values()).sort((a, b) => {
       const dA = String(a?.date || '');
       const dB = String(b?.date || '');
@@ -1703,14 +1716,12 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
       const uB = String((b as any)?.updatedAt || '');
       return uA < uB ? -1 : uA > uB ? 1 : 0;
     });
-    const boundedDelta = sortedDelta.slice(-200);
+    const boundedDelta = sortedDelta.slice(-2600);
     recentInspectionsDeltaMap.clear();
     for (const item of boundedDelta) {
       recentInspectionsDeltaMap.set(item.id, item);
     }
 
-    // Payload yang dikirim saat klik Simpan cukup berisi semua show dari outlet & tanggal tersebut + antrean terbaru (~3-15 KB)
-    // Server (worker.ts / server.ts) otomatis melakukan smartMergeSalesRow secara aditif ke _DELTA__ dan Master!
     const outletDatePayloadMap = new Map<string, ToiletInspectionRecord>();
     for (const item of sameOutletAndDateShows) {
       const norm = normalizeInspectionItem(item);
@@ -1718,13 +1729,22 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
     }
     outletDatePayloadMap.set(normalizedRecord.id, normalizedRecord);
     const lightweightDeltaPayload = Array.from(outletDatePayloadMap.values());
+    const perOutletDateRowId = `__INSP_DATE_${normalizedRecord.date}__${normalizedRecord.outletId}`;
 
+    recordSyncTimestamp(perOutletDateRowId, nowIso, true);
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
 
-    // Kirim Delta ringan (~3 KB) secara instan ke Internal Server & Live Worker (Server otomatis cross-merge ke Master)
-    const { error: deltaErr } = await client.from('cinema_sales').upsert(
+    // 1. Atomic ~2KB Per-Outlet-Per-Date Row (Anti-eviction untuk 260+ outlet, nol bentrok antar-outlet) + Delta Row
+    const upsertRes: any = await client.from('cinema_sales').upsert(
       [
+        {
+          id: perOutletDateRowId,
+          outlet_id: normalizedRecord.outletId,
+          date: normalizedRecord.date,
+          shows: lightweightDeltaPayload as any,
+          updated_at: nowIso,
+        },
         {
           id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
           outlet_id: '__SYSTEM_SYNC__',
@@ -1736,18 +1756,20 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
       { onConflict: 'id' }
     );
 
-    // Jika sinyal HP di area toilet sempat putus saat klik Simpan, jadwalkan auto-retry di background
-    if (deltaErr) {
+    const saved = !upsertRes?.error;
+    const cloudSynced = Boolean(upsertRes?.cloudSynced);
+
+    // Jika Supabase Cloud gagal / timeout saat sinyal di toilet lemah, jadwalkan auto-retry di background
+    if (!saved || !cloudSynced) {
       setTimeout(() => {
         pushLocalInspectionsForOutletDate(normalizedRecord.outletId, normalizedRecord.date).catch(() => {});
       }, 2500);
       setTimeout(() => {
         pushLocalInspectionsForOutletDate(normalizedRecord.outletId, normalizedRecord.date).catch(() => {});
-      }, 6500);
+      }, 7500);
     }
 
-    // 2. Debounce Master Archive singkat (300ms): kirim paket aditif ringan ke __SYSTEM_SYNC_INSPECTIONS__
-    // tanpa mengunduh & mengunggah ulang seluruh 2.639 item (1.2 MB) agar Worker tidak pernah kena Error 503 CPU Limit!
+    // 2. Debounce Master Archive singkat (300ms) sebagai arsip cadangan
     for (const item of lightweightDeltaPayload) {
       pendingArchiveInspections.set(item.id, item);
     }
@@ -1781,7 +1803,7 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
       }
     }, 300);
 
-    return !deltaErr;
+    return { saved, cloudSynced };
   } catch (e) {
     console.warn('Supabase inspection sync error:', e);
     setTimeout(() => {
@@ -1789,13 +1811,18 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
         pushLocalInspectionsForOutletDate(record.outletId, record.date).catch(() => {});
       }
     }, 3000);
-    return false;
+    return { saved: false, cloudSynced: false };
   }
+}
+
+export async function syncInspectionToSupabase(record: ToiletInspectionRecord): Promise<boolean> {
+  const res = await syncInspectionToSupabaseDetailed(record);
+  return res.saved;
 }
 
 /**
  * Dorong (Force-Push) seluruh data Card Inspection lokal untuk outlet & tanggal tertentu (atau 3 hari terakhir)
- * ke Server (Delta & Master Archive) agar data yang tersimpan saat sinyal lemah di HP petugas langsung masuk ke Server.
+ * ke Server (Per-Outlet-Date __INSP_DATE_, Delta, dan Master Archive) agar data yang tersimpan saat sinyal lemah langsung masuk ke Dashboard.
  */
 export async function pushLocalInspectionsForOutletDate(
   outletId?: string,
@@ -1829,18 +1856,40 @@ export async function pushLocalInspectionsForOutletDate(
     if (matched.length === 0) return false;
 
     const nowIso = new Date().toISOString();
-    const payload = matched.slice(-180);
+    const payload = matched.slice(-2000);
 
+    // Kelompokkan per (date, outletId) agar masing-masing punya row atomik __INSP_DATE_
+    const byDateOutlet = new Map<string, { date: string; outletId: string; items: ToiletInspectionRecord[] }>();
     for (const item of payload) {
       recentInspectionsDeltaMap.set(item.id, item);
+      const groupKey = `${item.date}__${item.outletId}`;
+      const existing = byDateOutlet.get(groupKey);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        byDateOutlet.set(groupKey, { date: item.date, outletId: item.outletId, items: [item] });
+      }
     }
+
+    const perDateOutletRows = Array.from(byDateOutlet.entries()).map(([suffix, grp]) => {
+      const id = `__INSP_DATE_${suffix}`;
+      recordSyncTimestamp(id, nowIso, true);
+      return {
+        id,
+        outlet_id: grp.outletId,
+        date: grp.date,
+        shows: grp.items as any,
+        updated_at: nowIso,
+      };
+    });
 
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
 
-    const [{ error: errDelta }, { error: errMaster }] = await Promise.all([
+    const [{ error: errPerDate }, { error: errMaster }] = await Promise.all([
       client.from('cinema_sales').upsert(
         [
+          ...perDateOutletRows,
           {
             id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
             outlet_id: '__SYSTEM_SYNC__',
@@ -1865,11 +1914,147 @@ export async function pushLocalInspectionsForOutletDate(
       ),
     ]);
 
-    return !errDelta || !errMaster;
+    return !errPerDate || !errMaster;
   } catch (e) {
     console.warn('Force-push local inspections error:', e);
     return false;
   }
+}
+
+/**
+ * Ambil Rekap Card Inspection untuk TANGGAL TERTENTU dari seluruh sumber (__INSP_DATE_{date}__% + Delta)
+ * agar semua 260+ outlet tampil akurat di Dashboard tanpa pernah terhapus batas 240 item Delta.
+ */
+export async function fetchInspectionsByDateFromSupabase(
+  date: string
+): Promise<ToiletInspectionRecord[] | null> {
+  const client = getSupabase();
+  if (!client || !date) return null;
+
+  try {
+    const map = new Map<string, ToiletInspectionRecord>();
+    const absorbItem = (rawItem: any) => {
+      const item = normalizeInspectionItem(rawItem);
+      if (!item || item.date !== date) return;
+      const prev = map.get(item.id);
+      if (!prev) {
+        map.set(item.id, item);
+      } else {
+        const prevTs = (prev as any).updatedAt ? new Date((prev as any).updatedAt).getTime() : 0;
+        const nextTs = (item as any).updatedAt ? new Date((item as any).updatedAt).getTime() : 0;
+        if (nextTs >= prevTs) {
+          map.set(item.id, item);
+        }
+      }
+    };
+
+    const [perDateRes, deltaRes] = await Promise.all([
+      client
+        .from('cinema_sales')
+        .select('id, shows, updated_at')
+        .like('id', `__INSP_DATE_${date}__%`),
+      client
+        .from('cinema_sales')
+        .select('id, shows, updated_at')
+        .eq('id', '__SYSTEM_SYNC_INSPECTIONS_DELTA__')
+        .maybeSingle(),
+    ]);
+
+    if (Array.isArray(perDateRes?.data)) {
+      for (const row of perDateRes.data) {
+        if (row?.id && row?.updated_at) {
+          recordSyncTimestamp(String(row.id), String(row.updated_at), false);
+        }
+        if (Array.isArray(row?.shows)) {
+          for (const item of row.shows) {
+            absorbItem(item);
+          }
+        }
+      }
+    }
+
+    if (deltaRes?.data && Array.isArray(deltaRes.data.shows)) {
+      for (const item of deltaRes.data.shows) {
+        absorbItem(item);
+      }
+    }
+
+    return Array.from(map.values());
+  } catch (e) {
+    console.warn('Fetch inspections by date error:', e);
+    return null;
+  }
+}
+
+const lastAutoPushedInspectionMap = new Map<string, number>();
+
+export async function mergeRemoteInspectionsForDateToLocal(date: string): Promise<boolean> {
+  if (!date) return false;
+  const remoteList = await fetchInspectionsByDateFromSupabase(date);
+  const currentLocal = StorageService.getInspections();
+
+  const remoteMap = new Map<string, ToiletInspectionRecord>();
+  if (Array.isArray(remoteList)) {
+    for (const r of remoteList) {
+      const norm = normalizeInspectionItem(r);
+      if (norm) remoteMap.set(norm.id, norm);
+    }
+  }
+
+  const mergedMap = new Map<string, ToiletInspectionRecord>();
+  for (const loc of currentLocal) {
+    const norm = normalizeInspectionItem(loc);
+    if (norm) mergedMap.set(norm.id, norm);
+  }
+
+  let updated = false;
+  remoteMap.forEach((remote) => {
+    const existing = mergedMap.get(remote.id);
+    if (!existing) {
+      mergedMap.set(remote.id, remote);
+      updated = true;
+    } else {
+      const exTs = (existing as any).updatedAt ? new Date((existing as any).updatedAt).getTime() : 0;
+      const remTs = (remote as any).updatedAt ? new Date((remote as any).updatedAt).getTime() : 0;
+      if (remTs > exTs || (remTs === 0 && exTs === 0 && JSON.stringify(existing) !== JSON.stringify(remote))) {
+        mergedMap.set(remote.id, remote);
+        updated = true;
+      }
+    }
+  });
+
+  const finalList = Array.from(mergedMap.values());
+  if (updated) {
+    StorageService.saveMergedInspectionsList(finalList);
+    StorageService.broadcastChange('inspection');
+  }
+
+  // Auto-heal lokal -> server untuk tanggal aktif jika ada ceklis di HP yang belum masuk __INSP_DATE_
+  if (Array.isArray(remoteList)) {
+    const nowMs = Date.now();
+    const missingForDate = finalList.filter((l) => {
+      if (!l || !l.id || l.date !== date) return false;
+      const lastAttempt = lastAutoPushedInspectionMap.get(l.id) || 0;
+      if (nowMs - lastAttempt < 15000) return false;
+      const rem = remoteMap.get(l.id);
+      if (!rem) return true;
+      const locTs = (l as any).updatedAt ? new Date((l as any).updatedAt).getTime() : 0;
+      const remTs = (rem as any).updatedAt ? new Date((rem as any).updatedAt).getTime() : 0;
+      return locTs > remTs;
+    });
+
+    if (missingForDate.length > 0) {
+      for (const item of missingForDate) {
+        lastAutoPushedInspectionMap.set(item.id, nowMs);
+      }
+      const groupedOutlets = Array.from(new Set(missingForDate.map((i) => i.outletId)));
+      for (const oId of groupedOutlets) {
+        pushLocalInspectionsForOutletDate(oId, date).catch(() => {});
+      }
+    }
+  }
+
+  return updated;
 }
 
 /**
@@ -1963,15 +2148,13 @@ export async function fetchInspectionsFromSupabase(
   }
 }
 
-const lastAutoPushedInspectionMap = new Map<string, number>();
-
 /**
  * Merges remote inspection records from Supabase & Internal Server into local storage additively,
  * and continuously auto-pushes any recent local inspection (from Device A) that is missing or newer than the remote server.
  */
 export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<boolean> {
   const initialLocal = StorageService.getInspections();
-  // Fast-track on New Browser (empty local storage): immediately pull lightweight DELTA (~80 KB) first so today's shows appear in <200ms
+  // Fast-track on New Browser (empty local storage): immediately pull lightweight DELTA first so today's shows appear in <200ms
   if (!deltaOnly && initialLocal.length === 0) {
     try {
       const fastDelta = await fetchInspectionsFromSupabase(undefined, undefined, true);
@@ -2031,9 +2214,8 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
   }
 
   // Continuous Auto-Heal (Tanpa One-Shot Lock):
-  // Setiap siklus sinkronisasi (baik 8 detik delta maupun full sync), periksa apakah ada Card Inspection lokal
-  // (3 hari terakhir) yang belum masuk ke Server atau lebih baru di lokal dibanding Server.
-  // Gunakan cooldown per-item 15 detik agar otomatis retry sampai benar-benar tercatat di Server!
+  // Setiap siklus sinkronisasi, periksa apakah ada Card Inspection lokal (3 hari terakhir)
+  // yang belum masuk ke Server atau lebih baru di lokal dibanding Server.
   if (Array.isArray(remoteInspections) && finalList.length > 0) {
     const nowMs = Date.now();
     const threeDaysAgo = new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -2059,13 +2241,31 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
       const client = getSupabase();
       if (client) {
         const nowIso = new Date().toISOString();
-        const batchToPush = missingRecentItems.slice(-180).map((item) => ({
+        const batchToPush = missingRecentItems.slice(-2000).map((item) => ({
           ...item,
           updatedAt: (item as any).updatedAt || nowIso,
         }));
+
+        const byDateOutlet = new Map<string, { date: string; outletId: string; items: ToiletInspectionRecord[] }>();
         for (const item of batchToPush) {
           lastAutoPushedInspectionMap.set(item.id, nowMs);
+          const groupKey = `${item.date}__${item.outletId}`;
+          const grp = byDateOutlet.get(groupKey);
+          if (grp) grp.items.push(item);
+          else byDateOutlet.set(groupKey, { date: item.date, outletId: item.outletId, items: [item] });
         }
+
+        const perDateOutletRows = Array.from(byDateOutlet.entries()).map(([suffix, grp]) => {
+          const id = `__INSP_DATE_${suffix}`;
+          recordSyncTimestamp(id, nowIso, true);
+          return {
+            id,
+            outlet_id: grp.outletId,
+            date: grp.date,
+            shows: grp.items as any,
+            updated_at: nowIso,
+          };
+        });
 
         recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
         recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
@@ -2073,6 +2273,7 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
         Promise.all([
           client.from('cinema_sales').upsert(
             [
+              ...perDateOutletRows,
               {
                 id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
                 outlet_id: '__SYSTEM_SYNC__',
@@ -3174,12 +3375,13 @@ async function executeAdditionalModulesUpsert(
       const items = StorageService.getWarehouseItems();
       const txs = StorageService.getStockTransactions();
       const opname = StorageService.getStockOpnameHistory();
+      const drafts = StorageService.getAllStockOpnameDrafts();
       recordSyncTimestamp('__SYSTEM_SYNC_WAREHOUSE__', nowIso, true);
       rowsToUpsert.push({
         id: '__SYSTEM_SYNC_WAREHOUSE__',
         outlet_id: '__SYSTEM_SYNC__',
         date: '2026-01-01',
-        shows: [{ items, txs, opname, updatedAt: nowIso }],
+        shows: [{ items, txs, opname, drafts, updatedAt: nowIso }],
         updated_at: nowIso,
       });
     }
@@ -3660,6 +3862,15 @@ export async function mergeRemoteAdditionalModulesToLocal(
           updated = true;
         }
       }
+      if (payload.drafts && typeof payload.drafts === 'object') {
+        const curRaw = localStorage.getItem('cinema_xxi_stock_opname_drafts') || '{}';
+        const nextRaw = JSON.stringify(payload.drafts);
+        if (curRaw !== nextRaw) {
+          localStorage.setItem('cinema_xxi_stock_opname_drafts', nextRaw);
+          StorageService.broadcastChange('stock-opname-drafts');
+          updated = true;
+        }
+      }
     }
 
     const maintRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_MAINTENANCE__');
@@ -3949,8 +4160,25 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
       const recentDeltaList = inspections
         .filter((ins) => ins && (!ins.date || ins.date >= threeDaysAgo))
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
-        .slice(-180);
+        .slice(-2000);
       if (recentDeltaList.length > 0) {
+        const byDateOutlet = new Map<string, { date: string; outletId: string; items: ToiletInspectionRecord[] }>();
+        for (const ins of recentDeltaList) {
+          const groupKey = `${ins.date}__${ins.outletId}`;
+          const grp = byDateOutlet.get(groupKey);
+          if (grp) grp.items.push(ins);
+          else byDateOutlet.set(groupKey, { date: ins.date, outletId: ins.outletId, items: [ins] });
+        }
+        for (const [suffix, grp] of byDateOutlet.entries()) {
+          const rowId = `__INSP_DATE_${suffix}`;
+          batchRecords.push({
+            id: rowId,
+            outlet_id: grp.outletId,
+            date: grp.date,
+            shows: grp.items,
+            updated_at: getSeedTs(rowId),
+          });
+        }
         batchRecords.push({
           id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
           outlet_id: '__SYSTEM_SYNC__',
@@ -4243,7 +4471,17 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
 }
 
 function handleRealtimeRowTrigger(rowId: string, incomingUpdatedAt?: string, senderClientId?: string): void {
-  if (!rowId || !rowId.startsWith('__SYSTEM_SYNC_')) return;
+  if (!rowId) return;
+  if (rowId.startsWith('__INSP_DATE_')) {
+    if (senderClientId && senderClientId === DEVICE_CLIENT_ID) return;
+    if (!senderClientId && isEchoFromOwnWrite(rowId, incomingUpdatedAt)) return;
+    const datePart = rowId.slice(12, 22);
+    if (datePart) {
+      scheduleDebouncedRealtimeMerge(`insp_date_${datePart}`, () => mergeRemoteInspectionsForDateToLocal(datePart));
+    }
+    return;
+  }
+  if (!rowId.startsWith('__SYSTEM_SYNC_')) return;
   if (senderClientId && senderClientId === DEVICE_CLIENT_ID) return;
   if (!senderClientId && isEchoFromOwnWrite(rowId, incomingUpdatedAt)) return;
 

@@ -130,11 +130,11 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
     if (uA !== uB) return uA < uB ? -1 : 1;
     return 0;
   });
-  if (isDelta && list.length > 240) {
-    return list.slice(-240);
+  if (isDelta && list.length > 2600) {
+    return list.slice(-2600);
   }
-  if (!isDelta && list.length > 3000) {
-    return list.slice(-3000);
+  if (!isDelta && list.length > 8000) {
+    return list.slice(-8000);
   }
   return list;
 }
@@ -149,8 +149,11 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     ? incomingRow.updated_at
     : existingRow.updated_at;
 
+  const isPerDateInspRow = rowId.startsWith('__INSP_DATE_');
   const isInspectionRow =
-    rowId === '__SYSTEM_SYNC_INSPECTIONS__' || rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__';
+    rowId === '__SYSTEM_SYNC_INSPECTIONS__' ||
+    rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' ||
+    isPerDateInspRow;
 
   const getCanonicalKey = (item: any): string => {
     if (!item || typeof item !== 'object') return '';
@@ -166,7 +169,7 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     return item.id ? String(item.id) : '';
   };
 
-  if (MERGE_BY_ID_ROWS.has(rowId)) {
+  if (MERGE_BY_ID_ROWS.has(rowId) || isPerDateInspRow) {
     const mergedMap = new Map<string, any>();
     for (const item of existingRow.shows) {
       const key = getCanonicalKey(item);
@@ -187,7 +190,7 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
       }
     }
     let finalShows = Array.from(mergedMap.values());
-    if (isInspectionRow) {
+    if (rowId === '__SYSTEM_SYNC_INSPECTIONS__' || rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
       finalShows = sortAndBoundInspectionShows(finalShows, rowId.endsWith('_DELTA__'));
     } else if (rowId.endsWith('_DELTA__') && finalShows.length > 180) {
       finalShows = finalShows.slice(-180);
@@ -720,8 +723,8 @@ async function startServer() {
         if (table === 'cinema_sales') {
           targetTable[id] = smartMergeSalesRow(existing, normalized);
 
-          // Atomic Server-Side Cross-Merge: whenever DELTA is upserted, immediately merge into Master
-          if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' && Array.isArray(normalized.shows)) {
+          // Atomic Server-Side Cross-Merge: whenever DELTA or __INSP_DATE_ is upserted, immediately merge into Master
+          if ((id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || id.startsWith('__INSP_DATE_')) && Array.isArray(normalized.shows)) {
             const masterId = '__SYSTEM_SYNC_INSPECTIONS__';
             const existingMaster = targetTable[masterId] || {
               id: masterId,

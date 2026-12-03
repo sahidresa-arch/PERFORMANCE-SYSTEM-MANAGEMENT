@@ -365,8 +365,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setIsSyncingLive(true);
     try {
       const m = await import('../../lib/supabase');
-      await m.pushLocalInspectionsForOutletDate(formOutletId || undefined, selectedDate);
-      await m.mergeRemoteInspectionsToLocal(false);
+      const targetOutlet =
+        isManagerOrCleaner && currentUser?.outletId
+          ? currentUser.outletId
+          : formOutletId || undefined;
+      await m.pushLocalInspectionsForOutletDate(targetOutlet, selectedDate);
+      await Promise.all([
+        m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+        m.mergeRemoteInspectionsToLocal(false),
+      ]);
       await m.pullAllRemoteToLocal(true);
       reloadInspections();
     } catch {
@@ -379,11 +386,20 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   useEffect(() => {
     reloadInspections();
     setIsSyncingLive(true);
+    const outletToHeal =
+      isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
+
     import('../../lib/supabase')
       .then(async (m) => {
         try {
-          const changed = await m.mergeRemoteInspectionsToLocal(false);
-          if (changed) reloadInspections();
+          if (outletToHeal) {
+            await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+          }
+          const [dateChanged, masterChanged] = await Promise.all([
+            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+            m.mergeRemoteInspectionsToLocal(false),
+          ]);
+          if (dateChanged || masterChanged) reloadInspections();
         } finally {
           setIsSyncingLive(false);
         }
@@ -395,10 +411,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     const runLiveInspectionSync = () => {
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
-        .then((m) => {
-          m.mergeRemoteInspectionsToLocal(true).then((changed) => {
-            if (changed) reloadInspections();
-          });
+        .then(async (m) => {
+          const [dateChanged, deltaChanged] = await Promise.all([
+            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+            m.mergeRemoteInspectionsToLocal(true),
+          ]);
+          if (dateChanged || deltaChanged) reloadInspections();
         })
         .catch(() => {});
     };
@@ -407,8 +425,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
-          const changed = await m.mergeRemoteInspectionsToLocal(false);
-          if (changed) reloadInspections();
+          if (outletToHeal) {
+            await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+          }
+          const [dateChanged, masterChanged] = await Promise.all([
+            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+            m.mergeRemoteInspectionsToLocal(false),
+          ]);
+          if (dateChanged || masterChanged) reloadInspections();
         })
         .catch(() => {});
     };
@@ -431,7 +455,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
-  }, [selectedDate, formOutletId, reloadInspections]);
+  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections]);
 
   // Guard Check: Check if an inspection already exists for this exact combination
   const existingRecord = getShowRecord(formShowNumber, formOutletId, formToiletType);
@@ -708,15 +732,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       filteredOutlets.map((o) => {
         const outletInspections = inspections.filter((ins) => ins.outletId === o.id);
         const completedShowsPria = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => ins.type === 'Pria' && ins.showNumber === sNum)
+          outletInspections.some((ins) => ins.type === 'Pria' && Number(ins.showNumber) === sNum)
         ).length;
         const completedShowsWanita = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => ins.type === 'Wanita' && ins.showNumber === sNum)
+          outletInspections.some((ins) => ins.type === 'Wanita' && Number(ins.showNumber) === sNum)
         ).length;
 
         // Shows that have at least one inspection
         const uniqueShowsSubmitted = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => ins.showNumber === sNum)
+          outletInspections.some((ins) => Number(ins.showNumber) === sNum)
         ).length;
 
         const totalSubmittedInspections = outletInspections.length;
@@ -917,7 +941,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('dashboard')}
+              onClick={() => {
+                setViewMode('dashboard');
+                import('../../lib/supabase')
+                  .then((m) =>
+                    m.mergeRemoteInspectionsForDateToLocal(selectedDate).then((changed) => {
+                      if (changed) reloadInspections();
+                    })
+                  )
+                  .catch(() => {});
+              }}
               className={`px-4 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
                 viewMode === 'dashboard'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-sm'
@@ -2190,7 +2223,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           (ins: ToiletInspectionRecord) =>
                             ins.outletId === o.id &&
                             ins.type === toiletType &&
-                            ins.showNumber === sNum
+                            Number(ins.showNumber) === sNum
                         )
                       ).length;
 

@@ -18,6 +18,7 @@ import {
   WarehouseItem,
   StockTransaction,
   StockOpnameHistory,
+  StockOpnameDraftEntry,
   CashierDailyPerformanceRecord,
   CashierShowSaleInput,
   CashierProductItem,
@@ -61,6 +62,7 @@ const KEYS = {
   WAREHOUSE_ITEMS: 'cinema_xxi_warehouse_items',
   STOCK_TRANSACTIONS: 'cinema_xxi_stock_transactions',
   STOCK_OPNAME_HISTORY: 'cinema_xxi_stock_opname_history',
+  STOCK_OPNAME_DRAFTS: 'cinema_xxi_stock_opname_drafts',
   CASHIER_PERFORMANCE_DAILY: 'cinema_xxi_cashier_performance_daily',
   CASHIER_MONTHLY_PRODUCTS: 'cinema_xxi_cashier_monthly_products',
   DAILY_SECTION_SALES: 'cinema_xxi_daily_section_sales',
@@ -4004,26 +4006,33 @@ export const StorageService = {
     const raw = localStorage.getItem(KEYS.WAREHOUSE_ITEMS);
     if (!raw) {
       const defaultItems: WarehouseItem[] = [
-        { id: 'wh_1', outletId: 'the-park-sawangan-xxi', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 500, minStock: 100, category: 'Kemasan Cafe' },
-        { id: 'wh_2', outletId: 'the-park-sawangan-xxi', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 800, minStock: 200, category: 'Kemasan Cafe' },
-        { id: 'wh_3', outletId: 'the-park-sawangan-xxi', name: 'Sedotan Steril XXI', unit: 'Pack', initialStock: 50, minStock: 10, category: 'Kemasan Cafe' },
-        { id: 'wh_4', outletId: 'the-park-sawangan-xxi', name: 'Jagung Popcorn Kernel (25kg)', unit: 'Bag', initialStock: 15, minStock: 3, category: 'Bahan Baku' },
-        { id: 'wh_5', outletId: 'the-park-sawangan-xxi', name: 'Minyak Mentega Popcorn', unit: 'Kanister', initialStock: 20, minStock: 5, category: 'Bahan Baku' },
-        { id: 'wh_6', outletId: 'the-park-sawangan-xxi', name: 'Tisu Toilet Jumbo Roll', unit: 'Roll', initialStock: 60, minStock: 15, category: 'Sanitasi' },
-        { id: 'wh_7', outletId: 'the-park-sawangan-xxi', name: 'Sabun Cuci Tangan Liquid 5L', unit: 'Gallon', initialStock: 8, minStock: 2, category: 'Sanitasi' },
+        { id: 'wh_1', outletId: 'the-park-sawangan-xxi', code: 'KMS-001', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 500, initialFloorStock: 40, minStock: 100, category: 'Kemasan Cafe' },
+        { id: 'wh_2', outletId: 'the-park-sawangan-xxi', code: 'KMS-002', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 800, initialFloorStock: 80, minStock: 200, category: 'Kemasan Cafe' },
+        { id: 'wh_3', outletId: 'the-park-sawangan-xxi', code: 'KMS-003', name: 'Sedotan Steril XXI', unit: 'Pack', initialStock: 50, initialFloorStock: 5, minStock: 10, category: 'Kemasan Cafe' },
+        { id: 'wh_4', outletId: 'the-park-sawangan-xxi', code: 'BHN-001', name: 'Jagung Popcorn Kernel (25kg)', unit: 'Bag', initialStock: 15, initialFloorStock: 2, minStock: 3, category: 'Bahan Baku' },
+        { id: 'wh_5', outletId: 'the-park-sawangan-xxi', code: 'BHN-002', name: 'Minyak Mentega Popcorn', unit: 'Kanister', initialStock: 20, initialFloorStock: 2, minStock: 5, category: 'Bahan Baku' },
+        { id: 'wh_6', outletId: 'the-park-sawangan-xxi', code: 'SNT-001', name: 'Tisu Toilet Jumbo Roll', unit: 'Roll', initialStock: 60, initialFloorStock: 6, minStock: 15, category: 'Sanitasi' },
+        { id: 'wh_7', outletId: 'the-park-sawangan-xxi', code: 'SNT-002', name: 'Sabun Cuci Tangan Liquid 5L', unit: 'Gallon', initialStock: 8, initialFloorStock: 1, minStock: 2, category: 'Sanitasi' },
 
-        { id: 'wh_8', outletId: 'margo-city-xxi', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 1000, minStock: 200, category: 'Kemasan Cafe' },
-        { id: 'wh_9', outletId: 'margo-city-xxi', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 1500, minStock: 300, category: 'Kemasan Cafe' },
-        { id: 'wh_10', outletId: 'margo-city-xxi', name: 'Tisu Toilet Jumbo Roll', unit: 'Roll', initialStock: 100, minStock: 20, category: 'Sanitasi' },
+        { id: 'wh_8', outletId: 'margo-city-xxi', code: 'KMS-001', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 1000, initialFloorStock: 60, minStock: 200, category: 'Kemasan Cafe' },
+        { id: 'wh_9', outletId: 'margo-city-xxi', code: 'KMS-002', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 1500, initialFloorStock: 100, minStock: 300, category: 'Kemasan Cafe' },
+        { id: 'wh_10', outletId: 'margo-city-xxi', code: 'SNT-001', name: 'Tisu Toilet Jumbo Roll', unit: 'Roll', initialStock: 100, initialFloorStock: 8, minStock: 20, category: 'Sanitasi' },
 
-        { id: 'wh_11', outletId: 'aeon-sentul-xxi', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 800, minStock: 150, category: 'Kemasan Cafe' },
-        { id: 'wh_12', outletId: 'aeon-sentul-xxi', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 1200, minStock: 250, category: 'Kemasan Cafe' },
+        { id: 'wh_11', outletId: 'aeon-sentul-xxi', code: 'KMS-001', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 800, initialFloorStock: 50, minStock: 150, category: 'Kemasan Cafe' },
+        { id: 'wh_12', outletId: 'aeon-sentul-xxi', code: 'KMS-002', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 1200, initialFloorStock: 80, minStock: 250, category: 'Kemasan Cafe' },
       ];
       localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(defaultItems));
       return defaultItems;
     }
     try {
-      return JSON.parse(raw);
+      const parsed: WarehouseItem[] = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((item, idx) => ({
+            ...item,
+            code: item.code || `BRG-${String(idx + 1).padStart(3, '0')}`,
+            initialFloorStock: item.initialFloorStock ?? 0,
+          }))
+        : [];
     } catch {
       return [];
     }
@@ -4031,12 +4040,57 @@ export const StorageService = {
 
   saveWarehouseItem(item: WarehouseItem): WarehouseItem[] {
     const list = this.getWarehouseItems();
-    const idx = list.findIndex((i) => i.id === item.id);
+    const nowIso = new Date().toISOString();
+    const enriched: WarehouseItem = {
+      ...item,
+      code: (item.code || '').trim() || `BRG-${String(list.length + 1).padStart(3, '0')}`,
+      initialFloorStock: Number(item.initialFloorStock ?? 0),
+      updatedAt: nowIso,
+    };
+    const idx = list.findIndex((i) => i.id === enriched.id);
     if (idx >= 0) {
-      list[idx] = item;
+      list[idx] = enriched;
     } else {
-      list.unshift(item);
+      list.unshift(enriched);
     }
+    localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
+    this.broadcastChange('warehouse-items');
+
+    import('./supabase')
+      .then((m) => {
+        if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+          (m as any).syncAdditionalModulesToSupabase(['warehouse']);
+        }
+      })
+      .catch(() => {});
+
+    return list;
+  },
+
+  bulkSaveWarehouseItems(itemsToSave: WarehouseItem[]): WarehouseItem[] {
+    const list = this.getWarehouseItems();
+    const nowIso = new Date().toISOString();
+    itemsToSave.forEach((incoming) => {
+      const cleanCode = (incoming.code || '').trim();
+      const idx = list.findIndex(
+        (existing) =>
+          existing.id === incoming.id ||
+          (existing.outletId === incoming.outletId &&
+            cleanCode &&
+            (existing.code || '').trim().toLowerCase() === cleanCode.toLowerCase())
+      );
+      const enriched: WarehouseItem = {
+        ...incoming,
+        code: cleanCode || `BRG-${String(list.length + 1).padStart(3, '0')}`,
+        initialFloorStock: Number(incoming.initialFloorStock ?? 0),
+        updatedAt: nowIso,
+      };
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...enriched, id: list[idx].id };
+      } else {
+        list.unshift(enriched);
+      }
+    });
     localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
     this.broadcastChange('warehouse-items');
 
@@ -4070,13 +4124,15 @@ export const StorageService = {
   getStockTransactions(): StockTransaction[] {
     const raw = localStorage.getItem(KEYS.STOCK_TRANSACTIONS);
     if (!raw) {
+      const todayStr = new Date().toISOString().substring(0, 10);
       const defaultTx: StockTransaction[] = [
         {
           id: 'tx_1',
           outletId: 'the-park-sawangan-xxi',
           itemId: 'wh_1',
-          date: new Date().toISOString().substring(0, 10),
+          date: todayStr,
           time: '09:00',
+          location: 'warehouse',
           type: 'IN',
           qty: 200,
           notes: 'Terima kiriman dari HO Pusat',
@@ -4086,32 +4142,60 @@ export const StorageService = {
           id: 'tx_2',
           outletId: 'the-park-sawangan-xxi',
           itemId: 'wh_1',
-          date: new Date().toISOString().substring(0, 10),
-          time: '18:00',
+          date: todayStr,
+          time: '10:00',
+          location: 'warehouse',
           type: 'OUT',
           qty: 150,
-          notes: 'Pemakaian Operasional Cafe XXI',
-          createdBy: 'Cleaner Sawangan',
+          notes: 'Kirim ke Stock Harian Depan (Floor)',
+          createdBy: 'Manager Sawangan',
+          linkedTxId: 'tx_3',
+        },
+        {
+          id: 'tx_3',
+          outletId: 'the-park-sawangan-xxi',
+          itemId: 'wh_1',
+          date: todayStr,
+          time: '10:00',
+          location: 'floor',
+          type: 'IN',
+          qty: 150,
+          notes: 'Terima dari Gudang (Otomatis)',
+          createdBy: 'Manager Sawangan',
+          linkedTxId: 'tx_2',
         },
       ];
       localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(defaultTx));
       return defaultTx;
     }
     try {
-      return JSON.parse(raw);
+      const parsed: StockTransaction[] = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((t) => ({ ...t, location: t.location || 'warehouse' }))
+        : [];
     } catch {
       return [];
     }
   },
 
   saveStockTransaction(tx: StockTransaction): StockTransaction[] {
+    return this.saveStockTransactionsBatch([tx]);
+  },
+
+  saveStockTransactionsBatch(txsToSave: StockTransaction[]): StockTransaction[] {
     const list = this.getStockTransactions();
-    const idx = list.findIndex((t) => t.id === tx.id);
-    if (idx >= 0) {
-      list[idx] = tx;
-    } else {
-      list.unshift(tx);
-    }
+    txsToSave.forEach((tx) => {
+      const normalized: StockTransaction = {
+        ...tx,
+        location: tx.location || 'warehouse',
+      };
+      const idx = list.findIndex((t) => t.id === normalized.id);
+      if (idx >= 0) {
+        list[idx] = normalized;
+      } else {
+        list.unshift(normalized);
+      }
+    });
     localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
     this.broadcastChange('stock-transactions');
 
@@ -4127,7 +4211,10 @@ export const StorageService = {
   },
 
   deleteStockTransaction(id: string): StockTransaction[] {
-    const list = this.getStockTransactions().filter((t) => t.id !== id);
+    const existing = this.getStockTransactions();
+    const target = existing.find((t) => t.id === id);
+    const linkedId = target?.linkedTxId;
+    const list = existing.filter((t) => t.id !== id && (!linkedId || t.id !== linkedId));
     localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
     this.broadcastChange('stock-transactions');
 
@@ -4169,6 +4256,39 @@ export const StorageService = {
       .catch(() => {});
 
     return list;
+  },
+
+  getAllStockOpnameDrafts(): Record<string, Record<string, StockOpnameDraftEntry>> {
+    try {
+      const raw = localStorage.getItem(KEYS.STOCK_OPNAME_DRAFTS);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  },
+
+  getStockOpnameDraft(outletId: string, periodMonth: string): Record<string, StockOpnameDraftEntry> {
+    const all = this.getAllStockOpnameDrafts();
+    return all[`${outletId}_${periodMonth}`] || {};
+  },
+
+  saveStockOpnameDraft(
+    outletId: string,
+    periodMonth: string,
+    draftMap: Record<string, StockOpnameDraftEntry>
+  ): void {
+    const all = this.getAllStockOpnameDrafts();
+    all[`${outletId}_${periodMonth}`] = draftMap;
+    localStorage.setItem(KEYS.STOCK_OPNAME_DRAFTS, JSON.stringify(all));
+    this.broadcastChange('stock-opname-drafts');
+
+    import('./supabase')
+      .then((m) => {
+        if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+          (m as any).syncAdditionalModulesToSupabase(['warehouse']);
+        }
+      })
+      .catch(() => {});
   },
 
   // =========================================================

@@ -34,6 +34,9 @@ import {
   MapPin,
   Thermometer,
   Flame,
+  Boxes,
+  Store,
+  PackageCheck,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -68,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (menu.startsWith('occupancy_')) return 'occupancy';
     if (menu.startsWith('inspection_')) return 'inspection';
     if (menu.startsWith('accounting_')) return 'accounting';
+    if (menu.startsWith('stock_')) return 'stock';
     if (menu.startsWith('hc_')) return 'hc';
     if (menu.startsWith('maintenance_')) return 'maintenance';
     return null;
@@ -94,6 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isOccupancyActive = activeMenu.startsWith('occupancy_');
   const isInspectionActive = activeMenu.startsWith('inspection_');
   const isAccountingActive = activeMenu.startsWith('accounting_');
+  const isStockActive = activeMenu.startsWith('stock_');
   const isHcActive = activeMenu.startsWith('hc_');
   const isMaintenanceActive = activeMenu.startsWith('maintenance_');
 
@@ -470,7 +475,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </>
             ))}
 
-            {/* 5. HC AREA ACCORDION */}
+            {/* 5. STOCK & OPNAME ACCORDION */}
+            {renderAccordionSection('stock', 'Stock & Opname', Boxes, isStockActive, (
+              <>
+                {renderSubMenuItem('stock_warehouse', 'Kartu Stock Gudang', Boxes, 0)}
+                {renderSubMenuItem('stock_daily_floor', 'Stock Harian Depan', Store, 1)}
+                {renderSubMenuItem('stock_final_opname', 'Stock Akhir & Opname', PackageCheck, 2)}
+              </>
+            ))}
+
+            {/* 6. HC AREA ACCORDION */}
             {renderAccordionSection('hc', 'HC Area', Users, isHcActive, (
               <>
                 {renderSubMenuItem('hc_employees', 'Data Karyawan', Users, 0)}

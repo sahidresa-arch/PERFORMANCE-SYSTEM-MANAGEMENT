@@ -224,12 +224,15 @@ export interface LostAndFoundRecord {
 export interface WarehouseItem {
   id: string;
   outletId: string;
+  code?: string; // Kode Barang (e.g., BRG-001)
   name: string;
   unit: string;
-  initialStock: number;
+  initialStock: number; // Saldo Awal Gudang
+  initialFloorStock?: number; // Saldo Awal Stock Harian Depan (Floor)
   minStock: number;
   category?: string;
   notes?: string;
+  updatedAt?: string;
 }
 
 export interface StockTransaction {
@@ -238,31 +241,55 @@ export interface StockTransaction {
   itemId: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
+  location?: 'warehouse' | 'floor'; // 'warehouse' = Kartu Stock Gudang, 'floor' = Stock Harian Depan
   type: 'IN' | 'OUT';
   qty: number;
+  referenceNo?: string;
   notes: string;
   createdBy: string;
+  linkedTxId?: string; // Auto-transfer link between Gudang OUT and Floor IN
 }
 
 export interface StockOpnameItemResult {
   itemId: string;
+  itemCode?: string;
   itemName: string;
+  category?: string;
   unit: string;
-  systemStock: number;
-  physicalStock: number;
-  difference: number;
+  systemStock: number; // Total system (warehouse + floor)
+  physicalStock: number; // Total physical (warehouse + floor)
+  difference: number; // Total diff
+  warehouseInitial?: number;
+  warehouseIn?: number;
+  warehouseOut?: number;
+  warehouseSystemStock?: number;
+  warehousePhysicalStock?: number;
+  warehouseDiff?: number;
+  floorInitial?: number;
+  floorIn?: number;
+  floorOut?: number;
+  floorSystemStock?: number;
+  floorPhysicalStock?: number;
+  floorDiff?: number;
   reason?: string;
 }
 
 export interface StockOpnameHistory {
   id: string;
   outletId: string;
+  periodMonth?: string; // YYYY-MM
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   performedBy: string;
   items: StockOpnameItemResult[];
   notes?: string;
   autoAdjusted?: boolean;
+}
+
+export interface StockOpnameDraftEntry {
+  warehousePhysical?: string;
+  floorPhysical?: string;
+  reason?: string;
 }
 
 export interface CashierShowSaleInput {
