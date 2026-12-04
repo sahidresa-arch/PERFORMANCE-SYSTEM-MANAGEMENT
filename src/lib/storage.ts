@@ -31,6 +31,9 @@ import {
   IotRoomType,
   IotSensorDevice,
   IotTelemetryReading,
+  ToiletAssetCategoryData,
+  ToiletAssetSideData,
+  ToiletAssetRecord,
 } from '../types';
 import {
   INITIAL_AREAS,
@@ -41,6 +44,7 @@ import {
 import { MIGRATED_SALES_2025 } from './data/sales2025Data';
 import { MIGRATED_SALES_2026 } from './data/sales2026Data';
 import { MIGRATED_OCCUPANCY_RECORDS } from './data/migratedOccupancyData';
+import { resolveMigratedOutletId } from './data/aparExtraOutlets';
 
 const KEYS = {
   USER: 'cinema_xxi_current_user',
@@ -70,6 +74,7 @@ const KEYS = {
   DAILY_QUOTES: 'cinema_xxi_daily_quotes',
   IOT_DEVICES: 'cinema_xxi_iot_devices',
   IOT_READINGS: 'cinema_xxi_iot_readings',
+  TOILET_ASSETS: 'cinema_xxi_toilet_assets',
 };
 
 const RECENT_INSPECTIONS_KEY = 'cinema_xxi_recent_inspections_v2';
@@ -5320,6 +5325,156 @@ export const StorageService = {
         }
       })
       .catch(() => {});
+  },
+
+  // =========================================================
+  // DATA ASET TOILET (CLOSET, URINOIR, WASTAFEL PER OUTLET - PRIA & WANITA)
+  // =========================================================
+  isToiletAssetSideComplete(side?: ToiletAssetSideData): boolean {
+    if (!side) return false;
+    const isCategoryValid = (cat?: ToiletAssetCategoryData): boolean => {
+      if (!cat) return false;
+      if (cat.none) return true;
+      if (!Array.isArray(cat.items) || cat.items.length === 0) return false;
+      return cat.items.every(
+        (item) => Boolean(item && String(item.brand || '').trim() && Number(item.count) > 0)
+      );
+    };
+    return (
+      isCategoryValid(side.closet) &&
+      isCategoryValid(side.urinoir) &&
+      isCategoryValid(side.wastafel)
+    );
+  },
+
+  getToiletAssets(): ToiletAssetRecord[] {
+    const raw = localStorage.getItem(KEYS.TOILET_ASSETS);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const map = new Map<string, ToiletAssetRecord>();
+      parsed.forEach((rec: any) => {
+        if (!rec || !rec.outletId) return;
+        const normId = resolveMigratedOutletId(String(rec.outletId));
+        const existing = map.get(normId);
+        if (!existing) {
+          map.set(normId, {
+            ...rec,
+            id: normId,
+            outletId: normId,
+          });
+        } else {
+          const nextPria =
+            rec.pria && (!existing.pria || (rec.pria.updatedAt || '') >= (existing.pria.updatedAt || ''))
+              ? rec.pria
+              : existing.pria;
+          const nextWanita =
+            rec.wanita && (!existing.wanita || (rec.wanita.updatedAt || '') >= (existing.wanita.updatedAt || ''))
+              ? rec.wanita
+              : existing.wanita;
+          const latestTs =
+            (rec.updatedAt || '') >= (existing.updatedAt || '')
+              ? rec.updatedAt
+              : existing.updatedAt;
+          map.set(normId, {
+            id: normId,
+            outletId: normId,
+            pria: nextPria,
+            wanita: nextWanita,
+            updatedAt: latestTs,
+            updatedBy:
+              (rec.updatedAt || '') >= (existing.updatedAt || '')
+                ? rec.updatedBy || existing.updatedBy
+                : existing.updatedBy || rec.updatedBy,
+          });
+        }
+      });
+      return Array.from(map.values());
+    } catch {
+      return [];
+    }
+  },
+
+  getToiletAssetByOutlet(outletId: string): ToiletAssetRecord | undefined {
+    const normId = resolveMigratedOutletId(outletId);
+    return this.getToiletAssets().find((r) => r.outletId === normId);
+  },
+
+  isToiletAssetFilled(outletId: string, type: 'Pria' | 'Wanita'): boolean {
+    const rec = this.getToiletAssetByOutlet(outletId);
+    if (!rec) return false;
+    return type === 'Pria'
+      ? this.isToiletAssetSideComplete(rec.pria)
+      : this.isToiletAssetSideComplete(rec.wanita);
+  },
+
+  saveToiletAssetSide(
+    outletId: string,
+    type: 'Pria' | 'Wanita',
+    sideData: ToiletAssetSideData,
+    updatedBy?: string
+  ): ToiletAssetRecord[] {
+    const normId = resolveMigratedOutletId(outletId);
+    const all = this.getToiletAssets();
+    const nowIso = new Date().toISOString();
+    const actor = updatedBy || sideData.updatedBy || 'Cinema Staff';
+
+    const sanitizeCategory = (cat: ToiletAssetCategoryData): ToiletAssetCategoryData => {
+      if (cat.none) {
+        return { hasMultipleBrands: false, none: true, items: [] };
+      }
+      const items = (Array.isArray(cat.items) ? cat.items : [])
+        .map((item, idx) => ({
+          id: item.id || `item_${idx}_${Date.now()}`,
+          brand: String(item.brand || '').trim(),
+          count: Math.max(0, Math.round(Number(item.count) || 0)),
+        }))
+        .filter((item) => item.brand && item.count > 0);
+      return {
+        hasMultipleBrands: Boolean(cat.hasMultipleBrands || items.length > 1),
+        none: items.length === 0,
+        items,
+      };
+    };
+
+    const cleanSide: ToiletAssetSideData = {
+      closet: sanitizeCategory(sideData.closet),
+      urinoir: sanitizeCategory(sideData.urinoir),
+      wastafel: sanitizeCategory(sideData.wastafel),
+      updatedAt: nowIso,
+      updatedBy: actor,
+    };
+
+    const idx = all.findIndex((r) => r.outletId === normId);
+    const existing = idx >= 0 ? all[idx] : undefined;
+    const nextRecord: ToiletAssetRecord = {
+      id: normId,
+      outletId: normId,
+      pria: type === 'Pria' ? cleanSide : existing?.pria,
+      wanita: type === 'Wanita' ? cleanSide : existing?.wanita,
+      updatedAt: nowIso,
+      updatedBy: actor,
+    };
+
+    if (idx >= 0) {
+      all[idx] = nextRecord;
+    } else {
+      all.push(nextRecord);
+    }
+
+    localStorage.setItem(KEYS.TOILET_ASSETS, JSON.stringify(all));
+    this.broadcastChange('toilet-assets');
+
+    import('./supabase')
+      .then((m) => {
+        if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+          void (m as any).syncAdditionalModulesToSupabase(['toilet_assets']);
+        }
+      })
+      .catch(() => {});
+
+    return all;
   },
 };
 

@@ -27,6 +27,7 @@ export interface Outlet {
   class?: string;
   classMigratedV3?: boolean;
   address?: string;
+  openingDate?: string; // YYYY-MM-DD (Tanggal Operasi / Opening)
   studios?: { name: string; capacity: number }[];
 }
 
@@ -113,6 +114,35 @@ export interface ToiletInspectionRecord {
   notes?: string;
   checklist: ToiletChecklist;
   status: 'Sudah Lapor' | 'Belum Lapor';
+}
+
+export interface ToiletAssetBrandEntry {
+  id: string;
+  brand: string;
+  count: number;
+}
+
+export interface ToiletAssetCategoryData {
+  hasMultipleBrands: boolean;
+  none?: boolean;
+  items: ToiletAssetBrandEntry[];
+}
+
+export interface ToiletAssetSideData {
+  closet: ToiletAssetCategoryData;
+  urinoir: ToiletAssetCategoryData;
+  wastafel: ToiletAssetCategoryData;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface ToiletAssetRecord {
+  id: string; // normalized outletId
+  outletId: string;
+  pria?: ToiletAssetSideData;
+  wanita?: ToiletAssetSideData;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface StudioOccupancyShow {

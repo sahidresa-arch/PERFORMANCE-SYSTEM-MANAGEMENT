@@ -1,8 +1,22 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { User, ToiletInspectionRecord, ToiletChecklist } from '../../types';
+import {
+  User,
+  Outlet,
+  ToiletInspectionRecord,
+  ToiletChecklist,
+  ToiletAssetRecord,
+  ToiletAssetSideData,
+} from '../../types';
 import { StorageService } from '../../lib/storage';
 import { CHECKLIST_ITEMS } from '../../lib/constants';
-import { APAR_EXTRA_OUTLETS } from '../../lib/data/aparExtraOutlets';
+import {
+  APAR_EXTRA_OUTLETS,
+  EXTRA_MAINTENANCE_AREAS,
+  compareOutletsPairedOrder,
+  resolveMigratedOutletId,
+} from '../../lib/data/aparExtraOutlets';
+import { ToiletAssetModal } from './ToiletAssetModal';
+import { ToiletAssetsView } from './ToiletAssetsView';
 import {
   ClipboardCheck,
   Save,
@@ -43,13 +57,16 @@ import {
   ChevronUp,
   Search,
   X,
+  Database,
 } from 'lucide-react';
+
+const ASSET_PROMPT_EFFECTIVE_DATE = '2026-12-04';
 
 interface ToiletInspectionProps {
   currentUser: User | null;
   selectedDate: string;
   onDateChange: (date: string) => void;
-  initialMode?: 'dashboard' | 'form';
+  initialMode?: 'dashboard' | 'form' | 'assets';
 }
 
 const getChecklistIcon = (key: string) => {
@@ -117,8 +134,26 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   onDateChange,
   initialMode = 'form',
 }) => {
-  const [viewMode, setViewMode] = useState<'dashboard' | 'form'>(initialMode);
-  const areas = useMemo(() => StorageService.getAreas(), []);
+  const [viewMode, setViewMode] = useState<'dashboard' | 'form' | 'assets'>(initialMode);
+  useEffect(() => {
+    setViewMode(initialMode);
+  }, [initialMode]);
+  const areas = useMemo(() => {
+    const base = StorageService.getAreas();
+    const merged = [...base];
+    EXTRA_MAINTENANCE_AREAS.forEach((ea) => {
+      if (
+        !merged.some(
+          (a) =>
+            a.id === ea.id ||
+            a.name.trim().toUpperCase() === ea.name.trim().toUpperCase()
+        )
+      ) {
+        merged.push(ea);
+      }
+    });
+    return merged;
+  }, []);
   const roleStr = String(currentUser?.role || '').toLowerCase();
   const isManagerOrCleaner = Boolean(
     (roleStr === 'manager' || roleStr === 'cleaner' || roleStr === 'outlet' || roleStr === 'outlet_manager') &&
@@ -131,13 +166,20 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     (roleStr === 'area' || roleStr === 'area_manager') &&
       (hasAssignedAreas || currentUser?.areaId)
   );
+  const canEditToiletAssets =
+    roleStr === 'admin' ||
+    roleStr === 'area_manager' ||
+    roleStr === 'area' ||
+    roleStr === 'manager' ||
+    roleStr === 'outlet' ||
+    roleStr === 'outlet_manager';
 
   const rawOutlets = useMemo(() => {
     const baseOutlets = StorageService.getOutlets().filter(
       (o) => !isExcludedFromToiletInspection(o)
     );
     if (isManagerOrCleaner || isAreaScoped) {
-      return [...baseOutlets].sort((a, b) => a.name.localeCompare(b.name));
+      return [...baseOutlets].sort(compareOutletsPairedOrder);
     }
     const merged = [...baseOutlets];
     const existingNames = new Set<string>();
@@ -151,7 +193,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         merged.push(extra);
       }
     });
-    return merged.sort((a, b) => a.name.localeCompare(b.name));
+    return merged.sort(compareOutletsPairedOrder);
   }, [isManagerOrCleaner, isAreaScoped]);
 
   const outlets = useMemo(() => {
@@ -242,24 +284,52 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   // All inspections for selected date (initialized immediately from fast in-memory cache)
   const [inspections, setInspections] = useState<ToiletInspectionRecord[]>(() =>
-    StorageService.getInspections().filter(
-      (ins: ToiletInspectionRecord) =>
-        ins.date === selectedDate &&
-        ins.outletId !== 'hs-aeon-sentul-xxi' &&
-        ins.outletId !== 'hs-margo-city-xxi' &&
-        ins.outletId !== 'premiere-pesona-square-xxi'
-    )
+    StorageService.getInspections()
+      .filter(
+        (ins: ToiletInspectionRecord) =>
+          ins.date === selectedDate &&
+          ins.outletId !== 'hs-aeon-sentul-xxi' &&
+          ins.outletId !== 'hs-margo-city-xxi' &&
+          ins.outletId !== 'premiere-pesona-square-xxi'
+      )
+      .map((ins) => ({
+        ...ins,
+        outletId: resolveMigratedOutletId(ins.outletId),
+      }))
   );
+
+  // Data Aset Toilet state & modal
+  const [toiletAssets, setToiletAssets] = useState<ToiletAssetRecord[]>(() =>
+    StorageService.getToiletAssets()
+  );
+  const [assetModalState, setAssetModalState] = useState<{
+    isOpen: boolean;
+    mode: 'prompt' | 'edit';
+    outletId: string;
+    outletName: string;
+    toiletType: 'Pria' | 'Wanita';
+    initialData?: ToiletAssetSideData;
+    pendingRecord?: ToiletInspectionRecord;
+  } | null>(null);
+
+  const reloadToiletAssets = useCallback(() => {
+    setToiletAssets(StorageService.getToiletAssets());
+  }, []);
 
   // Load inspections from storage
   const reloadInspections = useCallback(() => {
-    const list = StorageService.getInspections().filter(
-      (ins: ToiletInspectionRecord) =>
-        ins.date === selectedDate &&
-        ins.outletId !== 'hs-aeon-sentul-xxi' &&
-        ins.outletId !== 'hs-margo-city-xxi' &&
-        ins.outletId !== 'premiere-pesona-square-xxi'
-    );
+    const list = StorageService.getInspections()
+      .filter(
+        (ins: ToiletInspectionRecord) =>
+          ins.date === selectedDate &&
+          ins.outletId !== 'hs-aeon-sentul-xxi' &&
+          ins.outletId !== 'hs-margo-city-xxi' &&
+          ins.outletId !== 'premiere-pesona-square-xxi'
+      )
+      .map((ins) => ({
+        ...ins,
+        outletId: resolveMigratedOutletId(ins.outletId),
+      }));
     setInspections(list);
   }, [selectedDate]);
 
@@ -373,9 +443,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       await Promise.all([
         m.mergeRemoteInspectionsForDateToLocal(selectedDate),
         m.mergeRemoteInspectionsToLocal(false),
+        m.pullToiletAssetsNow(),
       ]);
       await m.pullAllRemoteToLocal(true);
       reloadInspections();
+      reloadToiletAssets();
     } catch {
       // ignore
     } finally {
@@ -385,6 +457,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   useEffect(() => {
     reloadInspections();
+    reloadToiletAssets();
     setIsSyncingLive(true);
     const outletToHeal =
       isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
@@ -395,11 +468,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
-          const [dateChanged, masterChanged] = await Promise.all([
+          const [dateChanged, masterChanged, assetsChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
             m.mergeRemoteInspectionsToLocal(false),
+            m.pullToiletAssetsNow(),
           ]);
           if (dateChanged || masterChanged) reloadInspections();
+          if (assetsChanged) reloadToiletAssets();
         } finally {
           setIsSyncingLive(false);
         }
@@ -428,11 +503,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
-          const [dateChanged, masterChanged] = await Promise.all([
+          const [dateChanged, masterChanged, assetsChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
             m.mergeRemoteInspectionsToLocal(false),
+            m.pullToiletAssetsNow(),
           ]);
           if (dateChanged || masterChanged) reloadInspections();
+          if (assetsChanged) reloadToiletAssets();
         })
         .catch(() => {});
     };
@@ -443,6 +520,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       const type = e?.detail?.type;
       if (!type || type === 'inspection' || type === 'all-reset') {
         reloadInspections();
+      }
+      if (!type || type === 'toilet-assets' || type === 'all-reset') {
+        reloadToiletAssets();
       }
     };
 
@@ -455,7 +535,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
-  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections]);
+  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets]);
 
   // Guard Check: Check if an inspection already exists for this exact combination
   const existingRecord = getShowRecord(formShowNumber, formOutletId, formToiletType);
@@ -589,6 +669,61 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setErrorMessage('');
   };
 
+  const commitInspectionSave = (
+    record: ToiletInspectionRecord,
+    extraNote?: string
+  ) => {
+    const savedRecord = StorageService.saveInspection(record);
+    const updatedInspections = StorageService.getInspections();
+    setInspections(updatedInspections);
+
+    // Auto switch to next incomplete show after saving (deterministic check on updatedInspections)
+    manualShowRef.current = null;
+    const currentShow = Number(record.showNumber);
+    const targetOutletId = record.outletId;
+    const targetDate = record.date;
+    const targetToiletType = record.type;
+
+    const checkCompletedWithSaved = (showNum: number): boolean => {
+      if (showNum === currentShow) return true;
+      const found = updatedInspections.find(
+        (i) =>
+          resolveMigratedOutletId(i.outletId) === resolveMigratedOutletId(targetOutletId) &&
+          i.date === targetDate &&
+          Number(i.showNumber) === showNum &&
+          i.type === targetToiletType
+      );
+      return found
+        ? found.status === 'Sudah Lapor' ||
+            CHECKLIST_ITEMS.every((ci) => {
+              const val = found.checklist?.[ci.key as keyof ToiletChecklist];
+              return val === 'B' || val === 'K' || val === 'R';
+            })
+        : false;
+    };
+
+    const nextIncomplete =
+      [1, 2, 3, 4, 5].find((s) => !checkCompletedWithSaved(s)) ?? 5;
+    const allCompletedNow = [1, 2, 3, 4, 5].every((s) => checkCompletedWithSaved(s));
+    const noteSuffix = extraNote ? ` (${extraNote})` : '';
+
+    if (!allCompletedNow) {
+      setFormShowNumber(nextIncomplete as 1 | 2 | 3 | 4 | 5);
+      setStatusMessage(
+        `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan (${savedRecord.time})${noteSuffix}! Otomatis lanjut ke Show ${nextIncomplete} yang siap diceklis.`
+      );
+    } else {
+      setFormShowNumber(5);
+      setStatusMessage(
+        `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan (${savedRecord.time})${noteSuffix}! Semua Show (1-5) untuk Toilet ${targetToiletType} telah selesai.`
+      );
+    }
+
+    setTimeout(() => {
+      setStatusMessage('');
+    }, 4500);
+  };
+
   const handleSaveInspection = (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -637,47 +772,66 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }),
     };
 
-    const savedRecord = StorageService.saveInspection(record);
-    const updatedInspections = StorageService.getInspections();
-    setInspections(updatedInspections);
-
-    // Auto switch to next incomplete show after saving (deterministic check on updatedInspections)
-    manualShowRef.current = null;
-    const currentShow = Number(formShowNumber);
-    const checkCompletedWithSaved = (showNum: number): boolean => {
-      if (showNum === currentShow) return true;
-      const found = updatedInspections.find(
-        (i) =>
-          i.outletId === formOutletId &&
-          i.date === selectedDate &&
-          Number(i.showNumber) === showNum &&
-          i.type === formToiletType
-      );
-      return found
-        ? found.status === 'Sudah Lapor' ||
-            CHECKLIST_ITEMS.every((ci) => {
-              const val = found.checklist?.[ci.key as keyof ToiletChecklist];
-              return val === 'B' || val === 'K' || val === 'R';
-            })
-        : false;
-    };
-
-    const nextIncomplete =
-      [1, 2, 3, 4, 5].find((s) => !checkCompletedWithSaved(s)) ?? 5;
-    const allCompletedNow = [1, 2, 3, 4, 5].every((s) => checkCompletedWithSaved(s));
-
-    if (!allCompletedNow) {
-      setFormShowNumber(nextIncomplete as 1 | 2 | 3 | 4 | 5);
-      setStatusMessage(
-        `Laporan Show ${currentShow} (${formToiletType}) Berhasil Disimpan (${savedRecord.time})! Otomatis lanjut ke Show ${nextIncomplete} yang siap diceklis.`
-      );
-    } else {
-      setFormShowNumber(5);
-      setStatusMessage(
-        `Laporan Show ${currentShow} (${formToiletType}) Berhasil Disimpan (${savedRecord.time})! Semua Show (1-5) untuk Toilet ${formToiletType} telah selesai.`
-      );
+    // 3. Wajib Pendataan Data Aset Toilet (1x saja per Outlet & Tipe Toilet Pria/Wanita) mulai 4 Desember 2026 sebelum submit Show 1
+    if (
+      Number(formShowNumber) === 1 &&
+      selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE &&
+      !StorageService.isToiletAssetFilled(formOutletId, formToiletType)
+    ) {
+      const existingAsset = StorageService.getToiletAssetByOutlet(formOutletId);
+      setAssetModalState({
+        isOpen: true,
+        mode: 'prompt',
+        outletId: formOutletId,
+        outletName: selectedOutlet.name,
+        toiletType: formToiletType,
+        initialData:
+          formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
+        pendingRecord: record,
+      });
+      return;
     }
 
+    commitInspectionSave(record);
+  };
+
+  const handleOpenEditAssetSide = (outlet: Outlet, toiletType: 'Pria' | 'Wanita') => {
+    if (!canEditToiletAssets) return;
+    const existingAsset = StorageService.getToiletAssetByOutlet(outlet.id);
+    setAssetModalState({
+      isOpen: true,
+      mode: 'edit',
+      outletId: outlet.id,
+      outletName: outlet.name,
+      toiletType,
+      initialData: toiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
+    });
+  };
+
+  const handleSaveToiletAssetFromModal = (sideData: ToiletAssetSideData) => {
+    if (!assetModalState) return;
+    const actorName =
+      currentUser?.name || inspectorName || currentUser?.username || 'Cinema Staff';
+    const updatedAll = StorageService.saveToiletAssetSide(
+      assetModalState.outletId,
+      assetModalState.toiletType,
+      sideData,
+      actorName
+    );
+    setToiletAssets(updatedAll);
+
+    if (assetModalState.mode === 'prompt' && assetModalState.pendingRecord) {
+      const pending = assetModalState.pendingRecord;
+      setAssetModalState(null);
+      commitInspectionSave(pending, 'Data Aset Toilet berhasil disimpan');
+      return;
+    }
+
+    const { outletName, toiletType } = assetModalState;
+    setAssetModalState(null);
+    setStatusMessage(
+      `Data Aset Toilet (${outletName} — ${toiletType}) berhasil diperbarui.`
+    );
     setTimeout(() => {
       setStatusMessage('');
     }, 4000);
@@ -926,11 +1080,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             <span>{isSyncingLive ? 'MENYINKRONKAN...' : 'SINKRONKAN SHOW'}</span>
           </button>
 
-          <div className="flex items-center p-1.5 rounded-2xl bg-slate-100/90 border border-slate-200 text-xs font-bold space-x-1">
+          <div className="flex flex-wrap items-center p-1.5 rounded-2xl bg-slate-100/90 border border-slate-200 text-xs font-bold gap-1">
             <button
               type="button"
               onClick={() => setViewMode('form')}
-              className={`px-4 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
+              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
                 viewMode === 'form'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -938,6 +1092,27 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             >
               <FileText className="w-3.5 h-3.5" />
               <span>FORM INSPEKSI TOILET</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('assets');
+                import('../../lib/supabase')
+                  .then((m) =>
+                    m.pullToiletAssetsNow().then((changed) => {
+                      if (changed) reloadToiletAssets();
+                    })
+                  )
+                  .catch(() => {});
+              }}
+              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
+                viewMode === 'assets'
+                  ? 'bg-gradient-to-r from-[#4A1D6A] to-[#6D28D9] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>DATA ASET TOILET</span>
             </button>
             <button
               type="button"
@@ -951,7 +1126,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   )
                   .catch(() => {});
               }}
-              className={`px-4 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
+              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
                 viewMode === 'dashboard'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -1453,6 +1628,36 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </div>
               </div>
 
+              {/* Mandatory Show 1 Toilet Asset Notice Banner (Effective 2026-12-04) */}
+              {Number(formShowNumber) === 1 && selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE && (() => {
+                const normOutlet = resolveMigratedOutletId(formOutletId);
+                const assetFilled = toiletAssets.some((rec) => {
+                  if (resolveMigratedOutletId(rec.outletId) !== normOutlet) return false;
+                  return formToiletType === 'Pria'
+                    ? StorageService.isToiletAssetSideComplete(rec.pria)
+                    : StorageService.isToiletAssetSideComplete(rec.wanita);
+                });
+                return assetFilled ? (
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center space-x-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Data Aset <strong>Toilet {formToiletType}</strong> untuk outlet ini sudah
+                      tercatat. Anda dapat langsung mengirim Show 1 tanpa perlu mengisi ulang.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-semibold flex items-start space-x-2.5">
+                    <Database className="w-4 h-4 text-purple-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Pendataan 1x Sebelum Submit Show 1:</strong> Setelah klik tombol
+                      simpan Show 1, Anda akan diminta mengisi jumlah &amp; merk{' '}
+                      <strong>Closet, Urinoir, dan Wastafel</strong> untuk{' '}
+                      <strong>Toilet {formToiletType}</strong> outlet ini (cukup diisi 1 kali saja).
+                    </span>
+                  </div>
+                );
+              })()}
+
               {/* Submit Action Buttons */}
               <div className="flex items-center justify-between pt-4 border-t border-slate-100">
                 <button
@@ -1479,6 +1684,19 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* VIEW: DATA ASET TOILET */}
+      {viewMode === 'assets' && (
+        <ToiletAssetsView
+          outlets={outlets}
+          areas={areas}
+          toiletAssets={toiletAssets}
+          canEdit={canEditToiletAssets}
+          isManagerOrCleaner={isManagerOrCleaner}
+          isAreaScoped={isAreaScoped}
+          onEditSide={handleOpenEditAssetSide}
+        />
       )}
 
       {/* VIEW 2: HASIL LAPORAN TOILET (DASHBOARD REKAP) */}
@@ -2380,6 +2598,19 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal Input / Edit Data Aset Toilet */}
+      {assetModalState && (
+        <ToiletAssetModal
+          isOpen={assetModalState.isOpen}
+          mode={assetModalState.mode}
+          outletName={assetModalState.outletName}
+          toiletType={assetModalState.toiletType}
+          initialData={assetModalState.initialData}
+          onClose={() => setAssetModalState(null)}
+          onSave={handleSaveToiletAssetFromModal}
+        />
       )}
     </div>
   );

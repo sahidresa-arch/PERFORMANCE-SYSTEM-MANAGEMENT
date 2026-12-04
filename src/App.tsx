@@ -411,6 +411,15 @@ export default function App() {
                 />
               )}
 
+              {activeMenu === 'inspection_assets' && isMenuAllowedForUser(currentUser, 'inspection_assets') && (
+                <ToiletInspection
+                  currentUser={currentUser}
+                  selectedDate={selectedDate}
+                  onDateChange={setSelectedDate}
+                  initialMode="assets"
+                />
+              )}
+
               {/* Accounting Submenus */}
               {activeMenu === 'accounting_bopo' && isMenuAllowedForUser(currentUser, 'accounting_bopo') && (
                 <BopoView

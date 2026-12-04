@@ -35,7 +35,13 @@ import {
 } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { pullMaintenanceNow } from '../../lib/supabase';
-import { APAR_EXTRA_OUTLETS } from '../../lib/data/aparExtraOutlets';
+import {
+  APAR_EXTRA_OUTLETS,
+  EXTRA_MAINTENANCE_AREAS,
+  compareOutletsPairedOrder,
+  formatOpeningAndSeatAge,
+  resolveMigratedOutletId,
+} from '../../lib/data/aparExtraOutlets';
 import {
   BeritaAcaraModal,
   BeritaAcaraMode,
@@ -82,6 +88,20 @@ function formatOutletDisplayName(
   category?: MaintenanceCategory
 ): string {
   const raw = (outlet.name || '').trim().toUpperCase();
+  if (
+    outlet.id.startsWith('apar-extra-cafe-') ||
+    outlet.id.startsWith('apar-extra-premiere-') ||
+    outlet.id.startsWith('apar-extra-imax-') ||
+    Boolean(outlet.openingDate)
+  ) {
+    if (
+      (category === 'kursi_studio' || category === 'karpet') &&
+      raw.startsWith('CAFE ')
+    ) {
+      return `DELUXE ${raw.replace(/^CAFE\s+/i, '')}`;
+    }
+    return raw;
+  }
   if (outlet.id === 'btm-xxi' || raw === 'CAFE BTM XXI') {
     return category === 'apar' ? 'BTM XXI BOGOR' : 'DELUXE BTM XXI BOGOR';
   }
@@ -105,8 +125,13 @@ function isExcludedFromApar(outlet: Outlet): boolean {
   const isPremiere =
     /^(?:THE\s+)?PREMIERE\b/.test(upperName) ||
     /\bPREMIERE\b/.test(upperName) ||
-    lowerId.startsWith('premiere-');
-  return isHs || isPremiere;
+    lowerId.startsWith('premiere-') ||
+    lowerId.startsWith('apar-extra-premiere-');
+  const isStandaloneImax =
+    /^IMAX\b/.test(upperName) ||
+    lowerId.startsWith('imax-') ||
+    lowerId.startsWith('apar-extra-imax-');
+  return isHs || isPremiere || isStandaloneImax;
 }
 
 function getOutletClass(outlet: Outlet): 'A' | 'B' | 'C' {
@@ -235,7 +260,7 @@ function computeOutletCategoryStatus(
   const threshold = getAlarmThresholdDays(category);
 
   const allCategoryRecords = records.filter(
-    (r) => r.outletId === outlet.id && r.category === category
+    (r) => resolveMigratedOutletId(r.outletId) === outlet.id && r.category === category
   );
 
   if (category === 'apar') {
@@ -437,9 +462,7 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
 }) => {
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [filterAirTab, setFilterAirTab] = useState<'filter_fluux' | 'filter_sediment'>('filter_fluux');
-  const [aparAreaFilter, setAparAreaFilter] = useState<
-    'all' | 'area-bogor-1-depok' | 'area-bogor-2' | 'unassigned'
-  >('all');
+  const [aparAreaFilter, setAparAreaFilter] = useState<string>('all');
   const [aparSortMode, setAparSortMode] = useState<'name' | 'exp_asc'>('name');
   const [searchQuery, setSearchQuery] = useState('');
   const [pageSize, setPageSize] = useState<number>(10);
@@ -450,6 +473,22 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
   const [records, setRecords] = useState<MaintenanceScheduleRecord[]>(() =>
     StorageService.getMaintenanceRecords()
   );
+  const allMaintenanceAreas = useMemo(() => {
+    const base = StorageService.getAreas();
+    const merged = [...base];
+    EXTRA_MAINTENANCE_AREAS.forEach((ea) => {
+      if (
+        !merged.some(
+          (a) =>
+            a.id === ea.id ||
+            a.name.trim().toUpperCase() === ea.name.trim().toUpperCase()
+        )
+      ) {
+        merged.push(ea);
+      }
+    });
+    return merged;
+  }, [outlets]);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
   const [syncLiveFeedback, setSyncLiveFeedback] = useState<string | null>(null);
 
@@ -676,7 +715,7 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
     );
   }, [currentUser.role]);
 
-  const includesExtraNationalOutlets =
+  const includesAllNationalOutlets =
     activeCategory === 'apar' ||
     activeCategory === 'kursi_studio' ||
     activeCategory === 'karpet';
@@ -685,16 +724,22 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
     Array.isArray(currentUser.assignedAreas) &&
     currentUser.assignedAreas.length > 0;
 
-  // Base outlets permitted by role (includes APAR_EXTRA_OUTLETS for APAR, Kursi Studio, and Karpet)
+  // Base outlets permitted by role (semua menu Maintenance mendapat outlet extra yang sudah punya Area resmi seperti BALI-NUSRA;
+  // APAR, Kursi Studio, dan Karpet juga memuat daftar nasional Belum Masuk Area)
   const roleAllowedOutlets = useMemo(() => {
     const sourceOutlets: Outlet[] = [...outlets];
-    if (includesExtraNationalOutlets && !isOutletScopedRole) {
+    if (!isOutletScopedRole) {
       const existingNormalizedNames = new Set<string>();
       outlets.forEach((o) => {
         existingNormalizedNames.add(formatOutletDisplayName(o, activeCategory));
         existingNormalizedNames.add(formatOutletDisplayName(o, 'apar'));
+        existingNormalizedNames.add((o.name || '').trim().toUpperCase());
       });
       APAR_EXTRA_OUTLETS.forEach((extra) => {
+        const hasAssignedArea = Boolean(extra.areaId && extra.areaId.trim());
+        if (!includesAllNationalOutlets && !hasAssignedArea) {
+          return;
+        }
         if (!existingNormalizedNames.has(extra.name.trim().toUpperCase())) {
           sourceOutlets.push(extra);
         }
@@ -724,50 +769,46 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
     currentUser,
     activeCategory,
     isOutletScopedRole,
-    includesExtraNationalOutlets,
+    includesAllNationalOutlets,
     hasAssignedAreas,
   ]);
 
-  // Counts per Area for Area Filter dropdown (APAR, Kursi Studio, Karpet)
+  // Counts per Area for dynamic Area Filter dropdown
   const aparAreaCounts = useMemo(() => {
-    if (!includesExtraNationalOutlets) {
-      return { all: 0, bogor1: 0, bogor2: 0, unassigned: 0 };
-    }
-    let bogor1 = 0;
-    let bogor2 = 0;
+    const knownAreaIds = new Set(allMaintenanceAreas.map((a) => a.id));
+    const byAreaId: Record<string, number> = {};
+    allMaintenanceAreas.forEach((a) => {
+      byAreaId[a.id] = 0;
+    });
     let unassigned = 0;
     roleAllowedOutlets.forEach((o) => {
-      if (o.areaId === 'area-bogor-1-depok') bogor1 += 1;
-      else if (o.areaId === 'area-bogor-2') bogor2 += 1;
-      else unassigned += 1;
+      if (o.areaId && knownAreaIds.has(o.areaId)) {
+        byAreaId[o.areaId] = (byAreaId[o.areaId] || 0) + 1;
+      } else {
+        unassigned += 1;
+      }
     });
     return {
       all: roleAllowedOutlets.length,
-      bogor1,
-      bogor2,
+      byAreaId,
       unassigned,
     };
-  }, [roleAllowedOutlets, includesExtraNationalOutlets]);
+  }, [roleAllowedOutlets, allMaintenanceAreas]);
 
-  // Filter outlets by user role + Area filter, then sort alphabetically by displayName
+  // Filter outlets by user role + Area filter, then sort paired (CAFE & PREMIERE berpasangan atas-bawah)
   const visibleOutlets = useMemo(() => {
+    const knownAreaIds = new Set(allMaintenanceAreas.map((a) => a.id));
     const list = roleAllowedOutlets.filter((o) => {
       if (
-        includesExtraNationalOutlets &&
         !isOutletScopedRole &&
         !currentUser.areaId &&
         !hasAssignedAreas
       ) {
-        if (aparAreaFilter === 'area-bogor-1-depok') {
-          return o.areaId === 'area-bogor-1-depok';
-        }
-        if (aparAreaFilter === 'area-bogor-2') {
-          return o.areaId === 'area-bogor-2';
-        }
         if (aparAreaFilter === 'unassigned') {
-          return (
-            o.areaId !== 'area-bogor-1-depok' && o.areaId !== 'area-bogor-2'
-          );
+          return !o.areaId || !knownAreaIds.has(o.areaId);
+        }
+        if (aparAreaFilter && aparAreaFilter !== 'all') {
+          return o.areaId === aparAreaFilter;
         }
       }
       return true;
@@ -779,14 +820,14 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
         displayName: formatOutletDisplayName(outlet, activeCategory),
         outletClass: getOutletClass(outlet),
       }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+      .sort((a, b) => compareOutletsPairedOrder(a.outlet, b.outlet));
   }, [
     roleAllowedOutlets,
+    allMaintenanceAreas,
     activeCategory,
     aparAreaFilter,
     isOutletScopedRole,
     currentUser.areaId,
-    includesExtraNationalOutlets,
     hasAssignedAreas,
   ]);
 
@@ -798,7 +839,7 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
       // Current year record
       const currentYearRec = records.find(
         (r) =>
-          r.outletId === outlet.id &&
+          resolveMigratedOutletId(r.outletId) === outlet.id &&
           r.category === activeCategory &&
           r.year === selectedYear
       ) || {
@@ -872,7 +913,9 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
       let count = 0;
       visibleOutlets.forEach(({ outlet, outletClass }) => {
         const sop = getSopDays(cat, outletClass);
-        const catRecs = records.filter((r) => r.outletId === outlet.id && r.category === cat);
+        const catRecs = records.filter(
+          (r) => resolveMigratedOutletId(r.outletId) === outlet.id && r.category === cat
+        );
         let latest: MaintenanceMonthEntry | null = null;
         catRecs.forEach((rec) => {
           Object.values(rec.months || {}).forEach((e) => {
@@ -1638,13 +1681,12 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
         ? (XLSXStyleModule as any).default
         : XLSXStyleModule;
 
+    const matchedArea = allMaintenanceAreas.find((a) => a.id === aparAreaFilter);
     const areaLabel =
-      aparAreaFilter === 'area-bogor-1-depok'
-        ? 'AREA BOGOR 1 & DEPOK'
-        : aparAreaFilter === 'area-bogor-2'
-        ? 'AREA BOGOR 2'
-        : aparAreaFilter === 'unassigned'
+      aparAreaFilter === 'unassigned'
         ? 'BELUM MASUK AREA'
+        : matchedArea
+        ? matchedArea.name.toUpperCase()
         : 'SEMUA AREA';
 
     const formatIndoDate = (iso?: string | null): string => {
@@ -1931,13 +1973,12 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Data APAR');
 
+    const matchedSlugArea = allMaintenanceAreas.find((a) => a.id === aparAreaFilter);
     const areaSlug =
-      aparAreaFilter === 'area-bogor-1-depok'
-        ? 'Bogor_1_Depok'
-        : aparAreaFilter === 'area-bogor-2'
-        ? 'Bogor_2'
-        : aparAreaFilter === 'unassigned'
+      aparAreaFilter === 'unassigned'
         ? 'Belum_Masuk_Area'
+        : matchedSlugArea
+        ? matchedSlugArea.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
         : 'Semua_Area';
 
     XLSX.writeFile(wb, `Rekap_Data_APAR_${areaSlug}.xlsx`);
@@ -2320,8 +2361,7 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
 
             {/* Search, Area Filter & Row Limit Controls */}
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {includesExtraNationalOutlets &&
-                !isOutletScopedRole &&
+              {!isOutletScopedRole &&
                 !currentUser.outletId &&
                 !currentUser.areaId &&
                 !hasAssignedAreas && (
@@ -2332,29 +2372,22 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                     </span>
                     <select
                       value={aparAreaFilter}
-                      onChange={(e) =>
-                        setAparAreaFilter(
-                          e.target.value as
-                            | 'all'
-                            | 'area-bogor-1-depok'
-                            | 'area-bogor-2'
-                            | 'unassigned'
-                        )
-                      }
+                      onChange={(e) => setAparAreaFilter(e.target.value)}
                       className="text-xs font-extrabold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
                     >
                       <option value="all">
                         Semua Area ({aparAreaCounts.all})
                       </option>
-                      <option value="area-bogor-1-depok">
-                        AREA BOGOR 1 &amp; DEPOK ({aparAreaCounts.bogor1})
-                      </option>
-                      <option value="area-bogor-2">
-                        AREA BOGOR 2 ({aparAreaCounts.bogor2})
-                      </option>
-                      <option value="unassigned">
-                        Belum Masuk Area ({aparAreaCounts.unassigned})
-                      </option>
+                      {allMaintenanceAreas.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({aparAreaCounts.byAreaId[a.id] || 0})
+                        </option>
+                      ))}
+                      {aparAreaCounts.unassigned > 0 && (
+                        <option value="unassigned">
+                          Belum Masuk Area ({aparAreaCounts.unassigned})
+                        </option>
+                      )}
                     </select>
                   </div>
                 )}
@@ -2499,6 +2532,28 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                               <div className="font-extrabold text-[11px] sm:text-xs text-slate-900 uppercase tracking-tight leading-snug">
                                 {displayName}
                               </div>
+                              {(() => {
+                                const totalChairs = getOutletTotalChairs(outlet);
+                                const studioCount = Array.isArray(outlet.studios) ? outlet.studios.length : 0;
+                                const openingInfo = formatOpeningAndSeatAge(outlet.openingDate, todayStr);
+                                if (!totalChairs && !openingInfo) return null;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                                    {totalChairs > 0 && (
+                                      <span className="font-semibold text-slate-600">
+                                        {totalChairs.toLocaleString('id-ID')} Kursi ({studioCount} St)
+                                      </span>
+                                    )}
+                                    {openingInfo && (
+                                      <span className={openingInfo.isUpcoming ? 'text-amber-700 font-semibold' : 'text-slate-500 font-medium'}>
+                                        {openingInfo.isUpcoming
+                                          ? `Rencana Ops: ${openingInfo.openingDisplay}`
+                                          : `Ops: ${openingInfo.openingDisplay} • ${openingInfo.ageDisplay}`}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                               {aparEntry?.notes && (
                                 <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[260px]">
                                   Catatan: {aparEntry.notes}
@@ -2607,6 +2662,28 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                                     <div className="font-extrabold text-[11px] sm:text-xs text-slate-900 uppercase tracking-tight leading-snug">
                                       {displayName}
                                     </div>
+                                    {(() => {
+                                      const totalChairs = getOutletTotalChairs(outlet);
+                                      const studioCount = Array.isArray(outlet.studios) ? outlet.studios.length : 0;
+                                      const openingInfo = formatOpeningAndSeatAge(outlet.openingDate, todayStr);
+                                      if (!totalChairs && !openingInfo) return null;
+                                      return (
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                                          {totalChairs > 0 && (
+                                            <span className="font-semibold text-slate-600">
+                                              {totalChairs.toLocaleString('id-ID')} Kursi ({studioCount} St)
+                                            </span>
+                                          )}
+                                          {openingInfo && (
+                                            <span className={openingInfo.isUpcoming ? 'text-amber-700 font-semibold' : 'text-slate-500 font-medium'}>
+                                              {openingInfo.isUpcoming
+                                                ? `Rencana Ops: ${openingInfo.openingDisplay}`
+                                                : `Ops: ${openingInfo.openingDisplay} • ${openingInfo.ageDisplay}`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                     {aparEntry?.notes && (
                                       <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[260px]">
                                         Catatan: {aparEntry.notes}
@@ -2820,11 +2897,44 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                         key={outlet.id}
                         className="hover:bg-slate-50/50 transition-colors group"
                       >
-                        {/* OUTLET NAME & Tgl / Exp Subtext */}
+                        {/* OUTLET NAME & Tgl / Exp / Kursi / Usia Subtext */}
                         <td className="py-3.5 pl-4 pr-2 align-middle">
                           <div className="font-extrabold text-[11px] sm:text-xs text-slate-900 uppercase tracking-tight leading-snug">
                             {displayName}
                           </div>
+                          {(() => {
+                            const totalChairs = getOutletTotalChairs(outlet);
+                            const studioCount = Array.isArray(outlet.studios) ? outlet.studios.length : 0;
+                            const openingInfo = formatOpeningAndSeatAge(outlet.openingDate, todayStr);
+                            if (!totalChairs && !openingInfo) return null;
+                            return (
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] mt-0.5 tabular-nums">
+                                {totalChairs > 0 && (
+                                  <span className="font-bold text-slate-600">
+                                    {totalChairs.toLocaleString('id-ID')} Kursi ({studioCount} St)
+                                  </span>
+                                )}
+                                {openingInfo && (
+                                  <span
+                                    className={
+                                      openingInfo.isUpcoming
+                                        ? 'text-amber-700 font-semibold'
+                                        : 'text-slate-500 font-medium'
+                                    }
+                                    title={
+                                      openingInfo.isUpcoming
+                                        ? `Rencana Tanggal Operasi: ${openingInfo.openingDisplay}`
+                                        : `Tanggal Operasi: ${openingInfo.openingDisplay} (Usia outlet/kursi: ${openingInfo.ageDisplay})`
+                                    }
+                                  >
+                                    {openingInfo.isUpcoming
+                                      ? `Rencana Ops: ${openingInfo.openingDisplay}`
+                                      : `Ops: ${openingInfo.openingDisplay} • Usia ${openingInfo.ageDisplay}`}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                           {lastDate && expDate && (
                             <div className="text-[10px] font-medium text-slate-500 mt-0.5 tabular-nums">
                               Tgl: {lastDate} | Exp: {expDate}
@@ -3141,6 +3251,34 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                 <h3 className="text-sm font-extrabold mt-1 uppercase tracking-wide">
                   {activeCellModal.displayName}
                 </h3>
+                {(() => {
+                  const totalChairs = getOutletTotalChairs(activeCellModal.outlet);
+                  const studioCount = Array.isArray(activeCellModal.outlet.studios)
+                    ? activeCellModal.outlet.studios.length
+                    : 0;
+                  const openingInfo = formatOpeningAndSeatAge(
+                    activeCellModal.outlet.openingDate,
+                    todayStr
+                  );
+                  if (!totalChairs && !openingInfo) return null;
+                  return (
+                    <p className="text-[11px] text-slate-300 mt-0.5 font-medium tabular-nums">
+                      {totalChairs > 0 && (
+                        <span>
+                          {totalChairs.toLocaleString('id-ID')} Kursi ({studioCount} Studio)
+                        </span>
+                      )}
+                      {totalChairs > 0 && openingInfo && <span className="mx-1.5">•</span>}
+                      {openingInfo && (
+                        <span>
+                          {openingInfo.isUpcoming
+                            ? `Rencana Ops: ${openingInfo.openingDisplay}`
+                            : `Ops: ${openingInfo.openingDisplay} (Usia ${openingInfo.ageDisplay})`}
+                        </span>
+                      )}
+                    </p>
+                  );
+                })()}
               </div>
               <button
                 type="button"

@@ -12,6 +12,7 @@ import {
   CashierMonthlyProductRecord,
   DailySectionSalesRecord,
 } from '../types';
+import { resolveMigratedOutletId } from './data/aparExtraOutlets';
 
 let supabaseInstance: SupabaseClient | null = null;
 let currentClientKey = '';
@@ -3236,10 +3237,11 @@ const pendingAdditionalModules = new Set<
   | 'maintenance'
   | 'daily_quotes'
   | 'iot_monitoring'
+  | 'toilet_assets'
 >();
 
 /**
- * Sinkronisasi Modul Tambahan (Users, Genre Film, Administrasi, BOPO, Lost & Found, Gudang/Inventory, Maintenance, Kata-kata Hari Ini, IoT Monitoring) dengan Debounce
+ * Sinkronisasi Modul Tambahan (Users, Genre Film, Administrasi, BOPO, Lost & Found, Gudang/Inventory, Maintenance, Kata-kata Hari Ini, IoT Monitoring, Data Aset Toilet) dengan Debounce
  */
 export async function syncAdditionalModulesToSupabase(
   modules: Array<
@@ -3252,6 +3254,7 @@ export async function syncAdditionalModulesToSupabase(
     | 'maintenance'
     | 'daily_quotes'
     | 'iot_monitoring'
+    | 'toilet_assets'
   > = [
     'users',
     'genres',
@@ -3262,6 +3265,7 @@ export async function syncAdditionalModulesToSupabase(
     'maintenance',
     'daily_quotes',
     'iot_monitoring',
+    'toilet_assets',
   ]
 ): Promise<boolean> {
   const client = getSupabase();
@@ -3294,6 +3298,7 @@ async function executeAdditionalModulesUpsert(
     | 'maintenance'
     | 'daily_quotes'
     | 'iot_monitoring'
+    | 'toilet_assets'
   >
 ): Promise<boolean> {
   const client = getSupabase();
@@ -3446,6 +3451,18 @@ async function executeAdditionalModulesUpsert(
       });
     }
 
+    if (modules.includes('toilet_assets')) {
+      const toiletAssets = StorageService.getToiletAssets();
+      recordSyncTimestamp('__SYSTEM_SYNC_TOILET_ASSETS__', nowIso, true);
+      rowsToUpsert.push({
+        id: '__SYSTEM_SYNC_TOILET_ASSETS__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: toiletAssets,
+        updated_at: nowIso,
+      });
+    }
+
     if (rowsToUpsert.length > 0) {
       await client.from('cinema_sales').upsert(rowsToUpsert, { onConflict: 'id' });
     }
@@ -3475,6 +3492,16 @@ export async function pullIotMonitoringNow(): Promise<boolean> {
   forceBypassSupaMetaSkip = true;
   try {
     return await mergeRemoteAdditionalModulesToLocal(['__SYSTEM_SYNC_IOT_MONITORING__']);
+  } finally {
+    forceBypassSupaMetaSkip = prevBypass;
+  }
+}
+
+export async function pullToiletAssetsNow(): Promise<boolean> {
+  const prevBypass = forceBypassSupaMetaSkip;
+  forceBypassSupaMetaSkip = true;
+  try {
+    return await mergeRemoteAdditionalModulesToLocal(['__SYSTEM_SYNC_TOILET_ASSETS__']);
   } finally {
     forceBypassSupaMetaSkip = prevBypass;
   }
@@ -3693,6 +3720,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
             '__SYSTEM_SYNC_MAINTENANCE__',
             '__SYSTEM_SYNC_DAILY_QUOTES__',
             '__SYSTEM_SYNC_IOT_MONITORING__',
+            '__SYSTEM_SYNC_TOILET_ASSETS__',
           ];
 
     const { data, error } = await client
@@ -3961,6 +3989,53 @@ export async function mergeRemoteAdditionalModulesToLocal(
       }
     }
 
+    const toiletAssetsRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_TOILET_ASSETS__');
+    if (toiletAssetsRow && Array.isArray(toiletAssetsRow.shows)) {
+      const localAssets = StorageService.getToiletAssets();
+      const map = new Map<string, any>();
+      localAssets.forEach((a) => {
+        if (a && a.outletId) {
+          const normId = resolveMigratedOutletId(a.outletId);
+          map.set(normId, { ...a, id: normId, outletId: normId });
+        }
+      });
+      toiletAssetsRow.shows.forEach((ra: any) => {
+        if (!ra || !ra.outletId) return;
+        const normId = resolveMigratedOutletId(String(ra.outletId));
+        const existing = map.get(normId);
+        if (!existing) {
+          map.set(normId, { ...ra, id: normId, outletId: normId });
+          return;
+        }
+        const nextPria =
+          ra.pria && (!existing.pria || (ra.pria.updatedAt || '') >= (existing.pria.updatedAt || ''))
+            ? ra.pria
+            : existing.pria;
+        const nextWanita =
+          ra.wanita && (!existing.wanita || (ra.wanita.updatedAt || '') >= (existing.wanita.updatedAt || ''))
+            ? ra.wanita
+            : existing.wanita;
+        const raLatest = ra.updatedAt || '';
+        const exLatest = existing.updatedAt || '';
+        map.set(normId, {
+          id: normId,
+          outletId: normId,
+          pria: nextPria,
+          wanita: nextWanita,
+          updatedAt: raLatest >= exLatest ? raLatest : exLatest,
+          updatedBy: raLatest >= exLatest ? ra.updatedBy || existing.updatedBy : existing.updatedBy || ra.updatedBy,
+        });
+      });
+      const mergedAssets = Array.from(map.values());
+      const curRaw = localStorage.getItem('cinema_xxi_toilet_assets') || '[]';
+      const nextRaw = JSON.stringify(mergedAssets);
+      if (curRaw !== nextRaw) {
+        localStorage.setItem('cinema_xxi_toilet_assets', nextRaw);
+        StorageService.broadcastChange('toilet-assets');
+        updated = true;
+      }
+    }
+
     return updated;
   } catch {
     return false;
@@ -4040,6 +4115,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         '__SYSTEM_SYNC_USERS__',
         '__SYSTEM_SYNC_FILM_GENRES__',
         '__SYSTEM_SYNC_IOT_MONITORING__',
+        '__SYSTEM_SYNC_TOILET_ASSETS__',
       ].forEach((syncId) => {
         if (serverIds.has(syncId)) {
           changedIds.add(syncId);
@@ -4073,6 +4149,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       '__SYSTEM_SYNC_MAINTENANCE__',
       '__SYSTEM_SYNC_DAILY_QUOTES__',
       '__SYSTEM_SYNC_IOT_MONITORING__',
+      '__SYSTEM_SYNC_TOILET_ASSETS__',
     ].filter((id) => changedIds.has(id));
 
     if (changedAdditional.length > 0) {
@@ -4367,6 +4444,16 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
         updated_at: getSeedTs('__SYSTEM_SYNC_IOT_MONITORING__'),
       });
     }
+    const toiletAssets = StorageService.getToiletAssets();
+    if (toiletAssets.length > 0) {
+      batchRecords.push({
+        id: '__SYSTEM_SYNC_TOILET_ASSETS__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: toiletAssets,
+        updated_at: getSeedTs('__SYSTEM_SYNC_TOILET_ASSETS__'),
+      });
+    }
 
     if (batchRecords.length > 0) {
       await callInternalSyncUpsert({
@@ -4498,7 +4585,8 @@ function handleRealtimeRowTrigger(rowId: string, incomingUpdatedAt?: string, sen
     rowId === '__SYSTEM_SYNC_WAREHOUSE__' ||
     rowId === '__SYSTEM_SYNC_MAINTENANCE__' ||
     rowId === '__SYSTEM_SYNC_DAILY_QUOTES__' ||
-    rowId === '__SYSTEM_SYNC_IOT_MONITORING__'
+    rowId === '__SYSTEM_SYNC_IOT_MONITORING__' ||
+    rowId === '__SYSTEM_SYNC_TOILET_ASSETS__'
   ) {
     scheduleDebouncedRealtimeMerge(`add_${rowId}`, () => mergeRemoteAdditionalModulesToLocal([rowId]));
     return;
