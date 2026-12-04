@@ -87,6 +87,7 @@ const MERGE_BY_ID_ROWS = new Set([
   '__SYSTEM_SYNC_MAINTENANCE__',
   '__SYSTEM_SYNC_DAILY_QUOTES__',
   '__SYSTEM_SYNC_IOT_MONITORING__',
+  '__SYSTEM_SYNC_TOILET_ASSETS__',
 ]);
 
 const MERGE_BY_OUTLET_DATE_ROWS = new Set([
@@ -171,6 +172,7 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
 
   if (MERGE_BY_ID_ROWS.has(rowId) || isPerDateInspRow) {
     const mergedMap = new Map<string, any>();
+    const isToiletAssetsRow = rowId === '__SYSTEM_SYNC_TOILET_ASSETS__';
     for (const item of existingRow.shows) {
       const key = getCanonicalKey(item);
       if (key) {
@@ -181,6 +183,26 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
       const key = getCanonicalKey(item);
       if (key) {
         const prev = mergedMap.get(key);
+        if (isToiletAssetsRow && prev) {
+          const nextPria =
+            item.pria && (!prev.pria || isNewerOrEqualIso(item.pria.updatedAt, prev.pria.updatedAt))
+              ? item.pria
+              : prev.pria;
+          const nextWanita =
+            item.wanita && (!prev.wanita || isNewerOrEqualIso(item.wanita.updatedAt, prev.wanita.updatedAt))
+              ? item.wanita
+              : prev.wanita;
+          const useIncomingMeta = isNewerOrEqualIso(item.updatedAt, prev.updatedAt);
+          mergedMap.set(key, {
+            id: key,
+            outletId: item.outletId || prev.outletId || key,
+            pria: nextPria,
+            wanita: nextWanita,
+            updatedAt: useIncomingMeta ? item.updatedAt : prev.updatedAt,
+            updatedBy: useIncomingMeta ? item.updatedBy || prev.updatedBy : prev.updatedBy || item.updatedBy,
+          });
+          continue;
+        }
         const incomingItemTs = item.updatedAt || incomingRow.updated_at;
         if (!prev) {
           mergedMap.set(key, item);
@@ -256,8 +278,75 @@ const LIVE_WORKER_ENDPOINTS = [
   'https://performance-system-management-v2.bdv3.workers.dev/api/sync/query',
 ];
 
+const workerEndpointBackoffUntil = new Map<string, number>();
+const targetedLikePullAt = new Map<string, number>();
 let lastLiveBridgePullAt = 0;
 let isLiveBridgePulling = false;
+
+async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void> {
+  const now = Date.now();
+  const lastAt = targetedLikePullAt.get(prefixPattern) || 0;
+  if (now - lastAt < 4000) return;
+  targetedLikePullAt.set(prefixPattern, now);
+
+  const activeEndpoints = LIVE_WORKER_ENDPOINTS.filter(
+    (ep) => now >= (workerEndpointBackoffUntil.get(ep) || 0)
+  );
+  if (activeEndpoints.length === 0) return;
+
+  let changed = false;
+  await Promise.allSettled(
+    activeEndpoints.map(async (endpoint) => {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            table: 'cinema_sales',
+            columns: '*',
+            likeFilter: { col: 'id', pattern: prefixPattern },
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (resp.status >= 500) {
+          workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
+          return;
+        }
+        if (!resp.ok || !(resp.headers.get('content-type') || '').includes('application/json')) {
+          return;
+        }
+        const json: any = await resp.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        for (const incRow of rows) {
+          if (!incRow || !incRow.id) continue;
+          const id = String(incRow.id);
+          const existing = syncStore.cinema_sales[id];
+          if (!existing) {
+            syncStore.cinema_sales[id] = incRow;
+            changed = true;
+          } else {
+            const prevLen = Array.isArray(existing.shows) ? existing.shows.length : 0;
+            const prevTs = existing.updated_at;
+            const merged = isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
+              ? smartMergeSalesRow(existing, incRow)
+              : smartMergeSalesRow(incRow, existing);
+            syncStore.cinema_sales[id] = merged;
+            const nextLen = Array.isArray(merged?.shows) ? merged.shows.length : 0;
+            if (nextLen !== prevLen || merged?.updated_at !== prevTs) {
+              changed = true;
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })
+  );
+
+  if (changed) {
+    scheduleSaveStoreToDisk();
+  }
+}
 
 async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
   const now = Date.now();
@@ -271,21 +360,28 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
     let changed = false;
 
     for (const endpoint of LIVE_WORKER_ENDPOINTS) {
+      if (Date.now() < (workerEndpointBackoffUntil.get(endpoint) || 0)) {
+        continue;
+      }
       try {
         const [salesResp, occResp] = await Promise.all([
           fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ table: 'cinema_sales', columns: '*' }),
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(15000),
           }),
           fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ table: 'cinema_occupancy', columns: '*' }),
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(15000),
           }),
         ]);
+
+        if (salesResp.status >= 500 || occResp.status >= 500) {
+          workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
+        }
 
         if (salesResp.ok) {
           const salesJson: any = await salesResp.json();
@@ -794,6 +890,13 @@ async function startServer() {
 
       // Broadcast to all connected devices immediately
       for (const row of updatedRows) {
+        const rowIdStr = String(row.id || '');
+        const includeShowsPayload =
+          table === 'cinema_sales' &&
+          Array.isArray(row.shows) &&
+          (rowIdStr.startsWith('__INSP_DATE_') ||
+            rowIdStr === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' ||
+            rowIdStr === '__SYSTEM_SYNC_TOILET_ASSETS__');
         broadcastSseEvent({
           type: 'ROW_UPDATED',
           table,
@@ -802,6 +905,7 @@ async function startServer() {
           outlet_id: row.outlet_id,
           date: row.date,
           rows: table === 'cinema_occupancy' ? row.rows : undefined,
+          shows: includeShowsPayload ? row.shows : undefined,
           clientId: clientId || null,
         });
       }
@@ -871,12 +975,22 @@ async function startServer() {
   // 4. Query Endpoint (Supports eq, inList, like, maybeSingle, single, head)
   app.post('/api/sync/query', async (req, res) => {
     try {
+      const { table, columns, eqFilters, inFilter, likeFilter, singleMode, headOnly } = req.body || {};
       if (Object.keys(syncStore.cinema_sales).length === 0) {
         await hydrateStoreFromLiveWorkers(false);
+      } else if (
+        table === 'cinema_sales' &&
+        likeFilter?.col === 'id' &&
+        typeof likeFilter?.pattern === 'string' &&
+        likeFilter.pattern.startsWith('__INSP_DATE_')
+      ) {
+        await Promise.race([
+          pullSalesLikeFromLiveWorkers(likeFilter.pattern),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
       } else {
         hydrateStoreFromLiveWorkers(false).catch(() => {});
       }
-      const { table, columns, eqFilters, inFilter, likeFilter, singleMode, headOnly } = req.body || {};
       const targetTable =
         table === 'cinema_occupancy'
           ? syncStore.cinema_occupancy

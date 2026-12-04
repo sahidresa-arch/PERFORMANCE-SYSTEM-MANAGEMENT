@@ -112,7 +112,7 @@ CREATE INDEX IF NOT EXISTS idx_cinema_employees_outlet ON public.cinema_employee
 CREATE INDEX IF NOT EXISTS idx_cinema_employees_nik ON public.cinema_employees(nik);
 CREATE INDEX IF NOT EXISTS idx_cinema_employee_kpis_emp_month ON public.cinema_employee_kpis(employee_id, month);
 
--- 8. Aktifkan Row Level Security (RLS) dengan Policy Akses Anon
+-- 8. Aktifkan Row Level Security (RLS) dengan Policy Akses Anon & Authenticated
 ALTER TABLE public.cinema_sales ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cinema_occupancy ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cinema_baking ENABLE ROW LEVEL SECURITY;
@@ -120,30 +120,56 @@ ALTER TABLE public.cinema_inspections ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cinema_employees ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cinema_employee_kpis ENABLE ROW LEVEL SECURITY;
 
--- Policy untuk public / anon user
+-- Pastikan role anon & authenticated memiliki hak akses SELECT/INSERT/UPDATE/DELETE ke tabel asli
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+
+-- Policy SELECT eksplisit agar Realtime postgres_changes & user outlet dapat membaca datanya sendiri
+DROP POLICY IF EXISTS "Allow outlet select on cinema_sales" ON public.cinema_sales;
+CREATE POLICY "Allow outlet select on cinema_sales" ON public.cinema_sales FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_sales" ON public.cinema_sales;
-CREATE POLICY "Allow anon all on cinema_sales" ON public.cinema_sales FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_sales" ON public.cinema_sales FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow outlet select on cinema_occupancy" ON public.cinema_occupancy;
+CREATE POLICY "Allow outlet select on cinema_occupancy" ON public.cinema_occupancy FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_occupancy" ON public.cinema_occupancy;
-CREATE POLICY "Allow anon all on cinema_occupancy" ON public.cinema_occupancy FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_occupancy" ON public.cinema_occupancy FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow outlet select on cinema_baking" ON public.cinema_baking;
+CREATE POLICY "Allow outlet select on cinema_baking" ON public.cinema_baking FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_baking" ON public.cinema_baking;
-CREATE POLICY "Allow anon all on cinema_baking" ON public.cinema_baking FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_baking" ON public.cinema_baking FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow outlet select on cinema_inspections" ON public.cinema_inspections;
+CREATE POLICY "Allow outlet select on cinema_inspections" ON public.cinema_inspections FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_inspections" ON public.cinema_inspections;
-CREATE POLICY "Allow anon all on cinema_inspections" ON public.cinema_inspections FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_inspections" ON public.cinema_inspections FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow outlet select on cinema_employees" ON public.cinema_employees;
+CREATE POLICY "Allow outlet select on cinema_employees" ON public.cinema_employees FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_employees" ON public.cinema_employees;
-CREATE POLICY "Allow anon all on cinema_employees" ON public.cinema_employees FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_employees" ON public.cinema_employees FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Allow outlet select on cinema_employee_kpis" ON public.cinema_employee_kpis;
+CREATE POLICY "Allow outlet select on cinema_employee_kpis" ON public.cinema_employee_kpis FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_employee_kpis" ON public.cinema_employee_kpis;
-CREATE POLICY "Allow anon all on cinema_employee_kpis" ON public.cinema_employee_kpis FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on cinema_employee_kpis" ON public.cinema_employee_kpis FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
--- 9. Aktifkan Supabase Realtime untuk Seluruh Tabel Sinkronisasi Utama & HC Area
+-- 9. Aktifkan REPLICA IDENTITY FULL & Supabase Realtime Publication pada Tabel Asli (bukan VIEW)
+ALTER TABLE public.cinema_sales REPLICA IDENTITY FULL;
+ALTER TABLE public.cinema_occupancy REPLICA IDENTITY FULL;
+ALTER TABLE public.cinema_baking REPLICA IDENTITY FULL;
+ALTER TABLE public.cinema_inspections REPLICA IDENTITY FULL;
+ALTER TABLE public.cinema_employees REPLICA IDENTITY FULL;
+ALTER TABLE public.cinema_employee_kpis REPLICA IDENTITY FULL;
+
 DO $$
 DECLARE
   tbl TEXT;
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    CREATE PUBLICATION supabase_realtime;
+  END IF;
   FOREACH tbl IN ARRAY ARRAY[
     'cinema_sales',
     'cinema_occupancy',
@@ -155,7 +181,7 @@ BEGIN
   LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_publication_tables
-      WHERE pubname = 'supabase_realtime' AND tablename = tbl
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
     ) THEN
       EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
     END IF;
@@ -174,6 +200,25 @@ let quotaBackoffUntil = 0;
 let supabaseBillingBlockedUntil = 0;
 let lastSupabaseMetaPollAt = 0;
 let forceBypassSupaMetaSkip = false;
+
+export function isSupabaseBillingRestricted(): boolean {
+  return Date.now() < supabaseBillingBlockedUntil;
+}
+
+function markSupabaseBillingRestricted(): void {
+  supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('cinema-xxi-supabase-quota', {
+          detail: { restricted: true, blockedUntil: supabaseBillingBlockedUntil },
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function isQuotaOrBillingError(err: any): boolean {
   if (!err) return false;
@@ -195,24 +240,32 @@ const LIVE_WORKER_ORIGINS = [
   'https://performance-system-management-v2.bdv3.workers.dev',
 ];
 
+const workerEndpointBackoffUntil = new Map<string, number>();
+
 function getWorkerSyncEndpoints(
   action: 'query' | 'upsert' | 'status',
   isSeedMode = false
 ): string[] {
   const endpoints = [`/api/sync/${action}`];
+  const now = Date.now();
+  const pushIfHealthy = (origin: string) => {
+    if (now >= (workerEndpointBackoffUntil.get(origin) || 0)) {
+      endpoints.push(`${origin}/api/sync/${action}`);
+    }
+  };
   if (typeof window !== 'undefined') {
     const host = window.location?.hostname || '';
     if (host.includes('bdv3.workers.dev')) {
       if (host.includes('-v2.')) {
-        endpoints.push(`${LIVE_WORKER_ORIGINS[0]}/api/sync/${action}`);
+        pushIfHealthy(LIVE_WORKER_ORIGINS[0]);
       } else {
-        endpoints.push(`${LIVE_WORKER_ORIGINS[1]}/api/sync/${action}`);
+        pushIfHealthy(LIVE_WORKER_ORIGINS[1]);
       }
     } else if (!isSeedMode) {
       // Auto-Bridge AI Studio Preview (run.app / localhost) to Web Live Workers
       // Safe mode: seedMode is excluded so AI Studio initial local seed never overwrites Web Live
-      endpoints.push(`${LIVE_WORKER_ORIGINS[0]}/api/sync/${action}`);
-      endpoints.push(`${LIVE_WORKER_ORIGINS[1]}/api/sync/${action}`);
+      pushIfHealthy(LIVE_WORKER_ORIGINS[0]);
+      pushIfHealthy(LIVE_WORKER_ORIGINS[1]);
     }
   }
   return endpoints;
@@ -326,8 +379,15 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(5500),
+        signal: AbortSignal.timeout(15000),
       });
+      if (resp.status >= 500 && url.startsWith('http')) {
+        try {
+          workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
+        } catch {
+          // ignore
+        }
+      }
       if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
         return await resp.json();
       }
@@ -394,9 +454,16 @@ async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data
         body: JSON.stringify(payload),
       });
       const timeoutPromise = new Promise<null>((resolve) =>
-        setTimeout(() => resolve(null), 8000)
+        setTimeout(() => resolve(null), 15000)
       );
       const resp = await Promise.race([fetchPromise, timeoutPromise]);
+      if (resp && resp.status >= 500 && url.startsWith('http')) {
+        try {
+          workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
+        } catch {
+          // ignore
+        }
+      }
       if (resp && resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
         const json = await resp.json();
         return { ok: true, data: json.data };
@@ -497,13 +564,13 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           return supaRes;
         }
         if (isQuotaOrBillingError(supaRes?.error)) {
-          supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+          markSupabaseBillingRestricted();
         } else if ((!supaRes || supaRes.error) && hasWarmInternalData) {
           quotaBackoffUntil = Date.now() + 45000;
         }
       } catch (err) {
         if (isQuotaOrBillingError(err)) {
-          supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+          markSupabaseBillingRestricted();
         } else if (hasWarmInternalData) {
           quotaBackoffUntil = Date.now() + 45000;
         }
@@ -637,12 +704,20 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
     },
     async upsert(records: any, options?: any) {
       const upsertToRawSupabaseSafely = async () => {
-        if (!rawSupabase || Date.now() < supabaseBillingBlockedUntil) {
-          return { data: null, error: null };
+        if (!rawSupabase) {
+          return { data: null, error: null, cloudSynced: false, billingRestricted: false };
+        }
+        if (Date.now() < supabaseBillingBlockedUntil) {
+          return {
+            data: null,
+            error: { status: 402, message: 'exceed_egress_quota' },
+            cloudSynced: false,
+            billingRestricted: true,
+          };
         }
         try {
           const incomingList = (Array.isArray(records) ? records : [records]).filter(Boolean);
-          if (incomingList.length === 0) return { data: null, error: null };
+          if (incomingList.length === 0) return { data: null, error: null, cloudSynced: false, billingRestricted: false };
 
           if (table === 'cinema_occupancy') {
             const validOccList = incomingList
@@ -654,13 +729,14 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                 rows: r.rows,
                 updated_at: r.updated_at || new Date().toISOString(),
               }));
-            if (validOccList.length === 0) return { data: null, error: null };
+            if (validOccList.length === 0) return { data: null, error: null, cloudSynced: false, billingRestricted: false };
             const payload = Array.isArray(records) ? validOccList : validOccList[0];
             const res = await rawSupabase.from(table).upsert(payload, options);
-            if (isQuotaOrBillingError(res?.error)) {
-              supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+            const billingErr = isQuotaOrBillingError(res?.error);
+            if (billingErr) {
+              markSupabaseBillingRestricted();
             }
-            return res;
+            return { ...res, cloudSynced: !res?.error, billingRestricted: billingErr };
           }
 
           if (table === 'cinema_sales') {
@@ -690,8 +766,8 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
 
               if (fetchErr) {
                 if (isQuotaOrBillingError(fetchErr)) {
-                  supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
-                  return { data: null, error: fetchErr, cloudSynced: false };
+                  markSupabaseBillingRestricted();
+                  return { data: null, error: fetchErr, cloudSynced: false, billingRestricted: true };
                 }
                 listToSave = listToSave.filter(
                   (r) =>
@@ -699,7 +775,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                     r?.id !== '__SYSTEM_SYNC_DAILY_SALES__'
                 );
                 if (listToSave.length === 0) {
-                  return { data: null, error: fetchErr, cloudSynced: false };
+                  return { data: null, error: fetchErr, cloudSynced: false, billingRestricted: false };
                 }
               } else {
                 const existingMap = new Map<string, any>();
@@ -728,22 +804,25 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
 
             const payload = Array.isArray(records) ? listToSave : listToSave[0];
             const res = await rawSupabase.from(table).upsert(payload, options);
-            if (isQuotaOrBillingError(res?.error)) {
-              supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+            const billingErr = isQuotaOrBillingError(res?.error);
+            if (billingErr) {
+              markSupabaseBillingRestricted();
             }
-            return { ...res, cloudSynced: !res?.error };
+            return { ...res, cloudSynced: !res?.error, billingRestricted: billingErr };
           }
 
           const res = await rawSupabase.from(table).upsert(records, options);
-          if (isQuotaOrBillingError(res?.error)) {
-            supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+          const billingErr = isQuotaOrBillingError(res?.error);
+          if (billingErr) {
+            markSupabaseBillingRestricted();
           }
-          return { ...res, cloudSynced: !res?.error };
+          return { ...res, cloudSynced: !res?.error, billingRestricted: billingErr };
         } catch (err) {
-          if (isQuotaOrBillingError(err)) {
-            supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+          const billingErr = isQuotaOrBillingError(err);
+          if (billingErr) {
+            markSupabaseBillingRestricted();
           }
-          return { data: null, error: err, cloudSynced: false };
+          return { data: null, error: err, cloudSynced: false, billingRestricted: billingErr };
         }
       };
 
@@ -763,15 +842,21 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           returnFull: table === 'cinema_occupancy',
         });
         if (internalRes.ok) {
-          return { data: internalRes.data, error: null, cloudSynced: false };
+          return {
+            data: internalRes.data,
+            error: null,
+            cloudSynced: false,
+            workerSynced: true,
+            billingRestricted: isSupabaseBillingRestricted(),
+          };
         }
         return await upsertToRawSupabaseSafely();
       }
 
       const supaWithTimeout = Promise.race([
         upsertToRawSupabaseSafely(),
-        new Promise<{ data: null; error: any; cloudSynced: boolean }>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: { message: 'timeout' }, cloudSynced: false }), 10000)
+        new Promise<{ data: null; error: any; cloudSynced: boolean; billingRestricted: boolean }>((resolve) =>
+          setTimeout(() => resolve({ data: null, error: { message: 'timeout' }, cloudSynced: false, billingRestricted: false }), 10000)
         ),
       ]);
 
@@ -790,14 +875,21 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
       const supaRes: any =
         supaSettled.status === 'fulfilled'
           ? supaSettled.value
-          : { data: null, error: { message: 'rejected' }, cloudSynced: false };
+          : { data: null, error: { message: 'rejected' }, cloudSynced: false, billingRestricted: false };
 
       const cloudSynced = Boolean(rawSupabase && supaRes?.cloudSynced === true);
+      const billingRestricted = Boolean(supaRes?.billingRestricted || isSupabaseBillingRestricted());
 
       if (internalRes.ok) {
-        return { data: internalRes.data, error: null, cloudSynced };
+        return {
+          data: internalRes.data,
+          error: null,
+          cloudSynced,
+          workerSynced: true,
+          billingRestricted,
+        };
       }
-      return { ...supaRes, cloudSynced };
+      return { ...supaRes, cloudSynced, workerSynced: false, billingRestricted };
     },
   };
 
@@ -1680,10 +1772,12 @@ function normalizeInspectionItem(item: any): ToiletInspectionRecord | null {
   if (!item || !item.outletId || !item.date || item.showNumber === undefined || !item.type) {
     return null;
   }
+  const normOutletId = resolveMigratedOutletId(String(item.outletId));
   const showNum = Number(item.showNumber) || 1;
-  const canonicalId = `${item.outletId}-${item.date}-show${showNum}-${item.type}`;
+  const canonicalId = `${normOutletId}-${item.date}-show${showNum}-${item.type}`;
   return {
     ...item,
+    outletId: normOutletId,
     id: canonicalId,
     showNumber: showNum,
   };
@@ -1695,9 +1789,16 @@ function normalizeInspectionItem(item: any): ToiletInspectionRecord | null {
  */
 export async function syncInspectionToSupabaseDetailed(
   record: ToiletInspectionRecord
-): Promise<{ saved: boolean; cloudSynced: boolean }> {
+): Promise<{ saved: boolean; cloudSynced: boolean; workerSynced: boolean; billingRestricted: boolean }> {
   const client = getSupabase();
-  if (!client || !record) return { saved: false, cloudSynced: false };
+  if (!client || !record) {
+    return {
+      saved: false,
+      cloudSynced: false,
+      workerSynced: false,
+      billingRestricted: isSupabaseBillingRestricted(),
+    };
+  }
 
   try {
     const nowIso = new Date().toISOString();
@@ -1705,7 +1806,14 @@ export async function syncInspectionToSupabaseDetailed(
       ...record,
       updatedAt: (record as any).updatedAt || nowIso,
     });
-    if (!normalizedRecord) return { saved: false, cloudSynced: false };
+    if (!normalizedRecord) {
+      return {
+        saved: false,
+        cloudSynced: false,
+        workerSynced: false,
+        billingRestricted: isSupabaseBillingRestricted(),
+      };
+    }
 
     StorageService.markInspectionPendingSync(normalizedRecord.id);
 
@@ -1773,15 +1881,19 @@ export async function syncInspectionToSupabaseDetailed(
       { onConflict: 'id' }
     );
 
-    const saved = !perDateUpsertRes?.error;
+    const workerSynced = Boolean(perDateUpsertRes?.workerSynced);
     const cloudSynced = Boolean(perDateUpsertRes?.cloudSynced);
+    const billingRestricted = Boolean(
+      perDateUpsertRes?.billingRestricted || isSupabaseBillingRestricted()
+    );
+    const saved = workerSynced || cloudSynced || !perDateUpsertRes?.error;
 
     if (cloudSynced) {
       StorageService.clearInspectionPendingSync(
         lightweightDeltaPayload.map((item) => item.id)
       );
-    } else {
-      // Jadwalkan auto-retry cepat di background (selain antrean persisten di localStorage)
+    } else if (!billingRestricted) {
+      // Jadwalkan auto-retry cepat di background hanya bila masalah jaringan sementara (bukan limit kuota 402)
       setTimeout(() => {
         flushPendingInspectionSyncs().catch(() => {});
       }, 2500);
@@ -1840,13 +1952,18 @@ export async function syncInspectionToSupabaseDetailed(
       }
     }, 300);
 
-    return { saved, cloudSynced };
+    return { saved, cloudSynced, workerSynced, billingRestricted };
   } catch (e) {
     console.warn('Supabase inspection sync error:', e);
     setTimeout(() => {
       flushPendingInspectionSyncs().catch(() => {});
     }, 3000);
-    return { saved: false, cloudSynced: false };
+    return {
+      saved: false,
+      cloudSynced: false,
+      workerSynced: false,
+      billingRestricted: isSupabaseBillingRestricted(),
+    };
   }
 }
 
@@ -1855,7 +1972,13 @@ export async function syncInspectionToSupabase(record: ToiletInspectionRecord): 
   return res.cloudSynced || res.saved;
 }
 
-let inFlightPendingInspectionFlush: Promise<{ flushed: number; remaining: number; cloudSynced: boolean }> | null = null;
+let inFlightPendingInspectionFlush: Promise<{
+  flushed: number;
+  remaining: number;
+  cloudSynced: boolean;
+  workerSynced: boolean;
+  billingRestricted: boolean;
+}> | null = null;
 
 /**
  * Mengirim ulang seluruh laporan inspeksi di HP yang masih tertunda di antrean lokal
@@ -1865,6 +1988,8 @@ export async function flushPendingInspectionSyncs(): Promise<{
   flushed: number;
   remaining: number;
   cloudSynced: boolean;
+  workerSynced: boolean;
+  billingRestricted: boolean;
 }> {
   if (inFlightPendingInspectionFlush) {
     return inFlightPendingInspectionFlush;
@@ -1873,12 +1998,24 @@ export async function flushPendingInspectionSyncs(): Promise<{
   inFlightPendingInspectionFlush = (async () => {
     const pendingIds = StorageService.getPendingInspectionSyncIds();
     if (pendingIds.length === 0) {
-      return { flushed: 0, remaining: 0, cloudSynced: true };
+      return {
+        flushed: 0,
+        remaining: 0,
+        cloudSynced: true,
+        workerSynced: true,
+        billingRestricted: isSupabaseBillingRestricted(),
+      };
     }
 
     const client = getSupabase();
     if (!client) {
-      return { flushed: 0, remaining: pendingIds.length, cloudSynced: false };
+      return {
+        flushed: 0,
+        remaining: pendingIds.length,
+        cloudSynced: false,
+        workerSynced: false,
+        billingRestricted: isSupabaseBillingRestricted(),
+      };
     }
 
     try {
@@ -1915,7 +2052,13 @@ export async function flushPendingInspectionSyncs(): Promise<{
       }
 
       if (targetGroupKeys.size === 0) {
-        return { flushed: 0, remaining: 0, cloudSynced: true };
+        return {
+          flushed: 0,
+          remaining: 0,
+          cloudSynced: true,
+          workerSynced: true,
+          billingRestricted: isSupabaseBillingRestricted(),
+        };
       }
 
       const nowIso = new Date().toISOString();
@@ -1946,14 +2089,24 @@ export async function flushPendingInspectionSyncs(): Promise<{
       }
 
       if (perDateOutletRows.length === 0) {
-        return { flushed: 0, remaining: StorageService.getPendingInspectionSyncIds().length, cloudSynced: false };
+        return {
+          flushed: 0,
+          remaining: StorageService.getPendingInspectionSyncIds().length,
+          cloudSynced: false,
+          workerSynced: false,
+          billingRestricted: isSupabaseBillingRestricted(),
+        };
       }
 
       const perDateRes: any = await client
         .from('cinema_sales')
         .upsert(perDateOutletRows, { onConflict: 'id' });
 
+      const workerSynced = Boolean(perDateRes?.workerSynced);
       const cloudSynced = Boolean(perDateRes?.cloudSynced);
+      const billingRestricted = Boolean(
+        perDateRes?.billingRestricted || isSupabaseBillingRestricted()
+      );
       if (cloudSynced) {
         StorageService.clearInspectionPendingSync(coveredIds);
 
@@ -1978,6 +2131,8 @@ export async function flushPendingInspectionSyncs(): Promise<{
           flushed: coveredIds.length,
           remaining: StorageService.getPendingInspectionSyncIds().length,
           cloudSynced: true,
+          workerSynced,
+          billingRestricted,
         };
       }
 
@@ -1985,12 +2140,16 @@ export async function flushPendingInspectionSyncs(): Promise<{
         flushed: 0,
         remaining: StorageService.getPendingInspectionSyncIds().length,
         cloudSynced: false,
+        workerSynced,
+        billingRestricted,
       };
     } catch {
       return {
         flushed: 0,
         remaining: StorageService.getPendingInspectionSyncIds().length,
         cloudSynced: false,
+        workerSynced: false,
+        billingRestricted: isSupabaseBillingRestricted(),
       };
     }
   })().finally(() => {
@@ -2019,10 +2178,11 @@ export async function pushLocalInspectionsForOutletDate(
     const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const matched: ToiletInspectionRecord[] = [];
 
+    const targetNormOutlet = outletId ? resolveMigratedOutletId(outletId) : undefined;
     for (const raw of localList) {
       const norm = normalizeInspectionItem(raw);
       if (!norm) continue;
-      if (outletId && norm.outletId !== outletId) continue;
+      if (targetNormOutlet && norm.outletId !== targetNormOutlet) continue;
       if (date) {
         if (norm.date !== date) continue;
       } else if (norm.date && norm.date < threeDaysAgo) {
@@ -4368,7 +4528,20 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       tasks.push(mergeRemoteOccupancyToLocal());
     }
     if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS__')) {
-      tasks.push(mergeRemoteInspectionsToLocal(false));
+      const canUseLightweightInspSync =
+        !isInitialPullNow && StorageService.getInspections().length > 0;
+      if (canUseLightweightInspSync) {
+        const todayLocal = new Date();
+        const todayStr = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
+        const masterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_INSPECTIONS__');
+        if (masterRow?.updated_at) {
+          recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', String(masterRow.updated_at), false);
+        }
+        tasks.push(mergeRemoteInspectionsToLocal(true));
+        tasks.push(mergeRemoteInspectionsForDateToLocal(todayStr));
+      } else {
+        tasks.push(mergeRemoteInspectionsToLocal(false));
+      }
     } else if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
       tasks.push(mergeRemoteInspectionsToLocal(true));
     }
@@ -4757,11 +4930,140 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
   }
 }
 
-function handleRealtimeRowTrigger(rowId: string, incomingUpdatedAt?: string, senderClientId?: string): void {
+function mergeAndBroadcastRealtimeInspections(items: ToiletInspectionRecord[]): boolean {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  const currentLocal = StorageService.getInspections(true);
+  const mergedMap = new Map<string, ToiletInspectionRecord>();
+  for (const loc of currentLocal) {
+    const norm = normalizeInspectionItem(loc);
+    if (norm) mergedMap.set(norm.id, norm);
+  }
+
+  let updated = false;
+  for (const raw of items) {
+    const norm = normalizeInspectionItem(raw);
+    if (!norm) continue;
+    const existing = mergedMap.get(norm.id);
+    if (!existing) {
+      mergedMap.set(norm.id, norm);
+      recentInspectionsDeltaMap.set(norm.id, norm);
+      updated = true;
+    } else {
+      const exTs = (existing as any).updatedAt ? new Date((existing as any).updatedAt).getTime() : 0;
+      const remTs = (norm as any).updatedAt ? new Date((norm as any).updatedAt).getTime() : 0;
+      if (
+        remTs > exTs ||
+        (remTs === 0 && exTs === 0 && JSON.stringify(existing) !== JSON.stringify(norm))
+      ) {
+        mergedMap.set(norm.id, norm);
+        recentInspectionsDeltaMap.set(norm.id, norm);
+        updated = true;
+      }
+    }
+  }
+
+  if (updated) {
+    StorageService.saveMergedInspectionsList(Array.from(mergedMap.values()));
+    StorageService.broadcastChange('inspection');
+  }
+  return updated;
+}
+
+function absorbRealtimeCinemaInspectionsRow(row: any): void {
+  if (!row || typeof row !== 'object') return;
+  const norm = normalizeInspectionItem({
+    id: row.id,
+    outletId: row.outlet_id ?? row.outletId,
+    date: row.date,
+    showNumber: row.show_number ?? row.showNumber,
+    type: row.type,
+    inspectorName: row.inspector_name ?? row.inspectorName ?? '',
+    time: row.time ?? '',
+    notes: row.notes ?? '',
+    checklist: row.checklist || {},
+    status: row.status || 'Sudah Lapor',
+    updatedAt: row.updated_at ?? row.updatedAt ?? new Date().toISOString(),
+  });
+  if (!norm) return;
+  if (isEchoFromOwnWrite(norm.id, (norm as any).updatedAt)) return;
+  mergeAndBroadcastRealtimeInspections([norm]);
+}
+
+function absorbRealtimeInspectionShows(rowId: string, shows: any[], updatedAt?: string): void {
+  if (!Array.isArray(shows) || shows.length === 0) return;
+  if (updatedAt) {
+    recordSyncTimestamp(rowId, String(updatedAt), false);
+  }
+  const normalizedItems = shows
+    .map((item) => normalizeInspectionItem(item))
+    .filter(Boolean) as ToiletInspectionRecord[];
+  if (normalizedItems.length > 0) {
+    mergeAndBroadcastRealtimeInspections(normalizedItems);
+  }
+}
+
+function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
+  if (!Array.isArray(shows)) return;
+  if (updatedAt) {
+    recordSyncTimestamp('__SYSTEM_SYNC_TOILET_ASSETS__', String(updatedAt), false);
+  }
+  const localAssets = StorageService.getToiletAssets();
+  const map = new Map<string, any>();
+  localAssets.forEach((a) => {
+    if (a && a.outletId) {
+      const normId = resolveMigratedOutletId(a.outletId);
+      map.set(normId, { ...a, id: normId, outletId: normId });
+    }
+  });
+  shows.forEach((ra: any) => {
+    if (!ra || !ra.outletId) return;
+    const normId = resolveMigratedOutletId(String(ra.outletId));
+    const existing = map.get(normId);
+    if (!existing) {
+      map.set(normId, { ...ra, id: normId, outletId: normId });
+      return;
+    }
+    const nextPria =
+      ra.pria && (!existing.pria || (ra.pria.updatedAt || '') >= (existing.pria.updatedAt || ''))
+        ? ra.pria
+        : existing.pria;
+    const nextWanita =
+      ra.wanita && (!existing.wanita || (ra.wanita.updatedAt || '') >= (existing.wanita.updatedAt || ''))
+        ? ra.wanita
+        : existing.wanita;
+    const raLatest = ra.updatedAt || '';
+    const exLatest = existing.updatedAt || '';
+    map.set(normId, {
+      id: normId,
+      outletId: normId,
+      pria: nextPria,
+      wanita: nextWanita,
+      updatedAt: raLatest >= exLatest ? raLatest : exLatest,
+      updatedBy: raLatest >= exLatest ? ra.updatedBy || existing.updatedBy : existing.updatedBy || ra.updatedBy,
+    });
+  });
+  const curRaw = localStorage.getItem('cinema_xxi_toilet_assets') || '[]';
+  const nextRaw = JSON.stringify(Array.from(map.values()));
+  if (curRaw !== nextRaw) {
+    localStorage.setItem('cinema_xxi_toilet_assets', nextRaw);
+    StorageService.broadcastChange('toilet-assets');
+  }
+}
+
+function handleRealtimeRowTrigger(
+  rowId: string,
+  incomingUpdatedAt?: string,
+  senderClientId?: string,
+  payloadRow?: any
+): void {
   if (!rowId) return;
   if (rowId.startsWith('__INSP_DATE_')) {
     if (senderClientId && senderClientId === DEVICE_CLIENT_ID) return;
     if (!senderClientId && isEchoFromOwnWrite(rowId, incomingUpdatedAt)) return;
+    if (Array.isArray(payloadRow?.shows)) {
+      absorbRealtimeInspectionShows(rowId, payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
+      return;
+    }
     const datePart = rowId.slice(12, 22);
     if (datePart) {
       scheduleDebouncedRealtimeMerge(`insp_date_${datePart}`, () => mergeRemoteInspectionsForDateToLocal(datePart));
@@ -4771,6 +5073,18 @@ function handleRealtimeRowTrigger(rowId: string, incomingUpdatedAt?: string, sen
   if (!rowId.startsWith('__SYSTEM_SYNC_')) return;
   if (senderClientId && senderClientId === DEVICE_CLIENT_ID) return;
   if (!senderClientId && isEchoFromOwnWrite(rowId, incomingUpdatedAt)) return;
+
+  if (rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' && Array.isArray(payloadRow?.shows)) {
+    absorbRealtimeToiletAssets(payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
+    return;
+  }
+  if (
+    (rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || rowId === '__SYSTEM_SYNC_INSPECTIONS__') &&
+    Array.isArray(payloadRow?.shows)
+  ) {
+    absorbRealtimeInspectionShows(rowId, payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
+    return;
+  }
 
   if (rowId === '__SYSTEM_SYNC_OUTLETS__' || rowId === '__SYSTEM_SYNC_AREAS__') {
     scheduleDebouncedRealtimeMerge('outlets_areas', () => mergeRemoteOutletsAndAreasToLocal());
@@ -4837,14 +5151,22 @@ function handleRealtimeRowTrigger(rowId: string, incomingUpdatedAt?: string, sen
   }
 }
 
+export interface RealtimeSyncOptions {
+  outletId?: string;
+  isOutletScoped?: boolean;
+}
+
 /**
- * Setup Realtime channel listener: Internal Server Sync Engine (SSE /api/sync/stream) + Hybrid Offline-First
+ * Setup Realtime channel listener: Internal Server Sync Engine (SSE /api/sync/stream) + Supabase Realtime (tabel asli + filter outlet_id)
  */
-export function setupSupabaseRealtimeSync(): () => void {
+export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => void {
   const client = getSupabase();
   if (!client) {
     return () => {};
   }
+
+  const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
+  const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
 
   // 1. Dorong antrean laporan inspeksi lokal yang tertunda, lalu tarik pembaruan terbaru dari server/cloud
   flushPendingInspectionSyncs().catch(() => {});
@@ -4910,7 +5232,7 @@ export function setupSupabaseRealtimeSync(): () => void {
     StorageService.broadcastChange('movies');
   };
 
-  // 2. Internal Server Sync Engine Real-Time Stream (SSE: 0 Kuota Egress, Bebas Limit Log Ingestion)
+  // 2. Internal Server Sync Engine Real-Time Stream (SSE: 0 Kuota Egress, Tetap Aktif Saat HTTP 402)
   let eventSource: EventSource | null = null;
   try {
     eventSource = new EventSource('/api/sync/stream');
@@ -4927,8 +5249,16 @@ export function setupSupabaseRealtimeSync(): () => void {
         if (msg.type !== 'ROW_UPDATED') return;
         if (msg.clientId && msg.clientId === DEVICE_CLIENT_ID) return;
 
-        if (msg.table === 'cinema_sales' && msg.id) {
-          handleRealtimeRowTrigger(String(msg.id), msg.updated_at, msg.clientId);
+        if (msg.table === 'cinema_inspections' && msg.row) {
+          absorbRealtimeCinemaInspectionsRow(msg.row);
+        } else if (msg.table === 'cinema_sales' && msg.id) {
+          handleRealtimeRowTrigger(String(msg.id), msg.updated_at, msg.clientId, {
+            id: msg.id,
+            outlet_id: msg.outlet_id,
+            date: msg.date,
+            updated_at: msg.updated_at,
+            shows: msg.shows,
+          });
         } else if (msg.table === 'cinema_occupancy' && msg.outlet_id && msg.date) {
           applyRealtimeOccupancyUpdate(msg.outlet_id, msg.date, msg.rows, msg.updated_at);
         }
@@ -4940,27 +5270,125 @@ export function setupSupabaseRealtimeSync(): () => void {
     // ignore SSE init errors
   }
 
-  // 3. Secondary Supabase Realtime channel subscription (Tanpa filter panjang > 400 karakter yang membuat PostgREST gagal)
+  // 3. Supabase Realtime Postgres Changes pada TABEL ASLI (schema public, bukan VIEW) + filter outlet_id
+  const handleSalesPostgresChange = (payload: any) => {
+    const newRow = payload?.new;
+    if (!newRow || !newRow.id) return;
+    const rowId = String(newRow.id);
+    const incomingUpdatedAt = newRow.updated_at ? String(newRow.updated_at) : undefined;
+    handleRealtimeRowTrigger(rowId, incomingUpdatedAt, undefined, newRow);
+  };
+
+  const handleInspectionTablePostgresChange = (payload: any) => {
+    if (!payload?.new) return;
+    absorbRealtimeCinemaInspectionsRow(payload.new);
+  };
+
   try {
-    const channel = client
-      .channel('cinema_xxi_realtime_changes')
+    const channelName = isOutletScoped
+      ? `cinema_xxi_realtime_${normOutletId}`
+      : 'cinema_xxi_realtime_changes';
+    let channel: any = client.channel(channelName);
+
+    // 3a. Tabel asli public.cinema_inspections (INSERT & UPDATE, dengan filter outlet_id jika user outlet)
+    const inspFilterOpts = isOutletScoped ? { filter: `outlet_id=eq.${normOutletId}` } : {};
+    channel = channel
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'cinema_inspections',
+          ...inspFilterOpts,
+        },
+        handleInspectionTablePostgresChange
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'cinema_inspections',
+          ...inspFilterOpts,
+        },
+        handleInspectionTablePostgresChange
+      );
+
+    // 3b. Tabel asli public.cinema_sales (menyimpan __INSP_DATE_* per outlet & __SYSTEM_SYNC_*)
+    if (isOutletScoped) {
+      channel = channel
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'cinema_sales',
+            filter: `outlet_id=eq.${normOutletId}`,
+          },
+          handleSalesPostgresChange
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'cinema_sales',
+            filter: `outlet_id=eq.${normOutletId}`,
+          },
+          handleSalesPostgresChange
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'cinema_sales',
+            filter: 'outlet_id=eq.__SYSTEM_SYNC__',
+          },
+          handleSalesPostgresChange
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'cinema_sales',
+            filter: 'outlet_id=eq.__SYSTEM_SYNC__',
+          },
+          handleSalesPostgresChange
+        );
+    } else {
+      channel = channel
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'cinema_sales',
+          },
+          handleSalesPostgresChange
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'cinema_sales',
+          },
+          handleSalesPostgresChange
+        );
+    }
+
+    // 3c. Tabel asli public.cinema_occupancy
+    channel = channel
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
-          table: 'cinema_sales',
+          table: 'cinema_occupancy',
+          ...(isOutletScoped ? { filter: `outlet_id=eq.${normOutletId}` } : {}),
         },
-        (payload: any) => {
-          if (!payload.new || !payload.new.id) return;
-          const rowId = String(payload.new.id);
-          const incomingUpdatedAt = payload.new.updated_at ? String(payload.new.updated_at) : undefined;
-          handleRealtimeRowTrigger(rowId, incomingUpdatedAt);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'cinema_occupancy' },
         (payload: any) => {
           if (payload.new && payload.new.outlet_id && payload.new.date) {
             applyRealtimeOccupancyUpdate(
@@ -4972,14 +5400,18 @@ export function setupSupabaseRealtimeSync(): () => void {
           }
         }
       )
-      .subscribe();
+      .subscribe((status: string) => {
+        if (status === 'SUBSCRIBED') {
+          pullAllRemoteToLocal(false);
+        }
+      });
 
-    // Heartbeat delta check ringan (~400B) setiap 6 detik HANYA saat tab aktif/terlihat
+    // Heartbeat delta check ringan (~400B) setiap 5 detik HANYA saat tab aktif/terlihat (berfungsi otomatis saat HTTP 402 / edge-serverless)
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         pullAllRemoteToLocal(false);
       }
-    }, 6000);
+    }, 5000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -5004,7 +5436,7 @@ export function setupSupabaseRealtimeSync(): () => void {
       if (document.visibilityState === 'visible') {
         pullAllRemoteToLocal(false);
       }
-    }, 6000);
+    }, 5000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);

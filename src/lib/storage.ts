@@ -91,8 +91,34 @@ let cachedGenreRegistry: Record<string, any> | null = null;
 const resolvedGenreMemo = new Map<string, any>();
 const cleanTitleCache = new Map<string, string>();
 const pendingBroadcastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const crossTabBroadcastChannel: BroadcastChannel | null = (() => {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return null;
+  }
+  try {
+    return new BroadcastChannel('cinema_xxi_realtime_sync');
+  } catch {
+    return null;
+  }
+})();
 
 if (typeof window !== 'undefined') {
+  if (crossTabBroadcastChannel) {
+    crossTabBroadcastChannel.onmessage = (ev) => {
+      const type = ev?.data?.type;
+      if (!type) return;
+      if (type === 'inspection' || type === 'all-reset') {
+        cachedInspectionsList = null;
+      }
+      if (type === 'occupancy' || type === 'movies' || type === 'genre-updated' || type === 'all-reset') {
+        cachedAllUploadedMovies = null;
+      }
+      window.dispatchEvent(
+        new CustomEvent('cinema-xxi-storage-update', { detail: { type, key: type, crossTab: true } })
+      );
+    };
+  }
+
   window.addEventListener('storage', (e) => {
     if (
       !e.key ||
@@ -3181,6 +3207,13 @@ export const StorageService = {
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-storage-update', { detail: { type, key: type } })
       );
+      if (crossTabBroadcastChannel) {
+        try {
+          crossTabBroadcastChannel.postMessage({ type, ts: Date.now() });
+        } catch {
+          // ignore
+        }
+      }
     }, 16);
     pendingBroadcastTimers.set(type, timer);
   },

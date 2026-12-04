@@ -248,9 +248,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [selectedOutletFilter, setSelectedOutletFilter] = useState<string>(
     isManagerOrCleaner ? currentUser!.outletId! : ''
   );
+  const [dashboardSearch, setDashboardSearch] = useState<string>('');
   const [dashboardPage, setDashboardPage] = useState<number>(1);
   const [dashboardPageSize, setDashboardPageSize] = useState<number>(20);
   const [formAreaFilter, setFormAreaFilter] = useState<string>('');
+  const [supabaseQuotaRestricted, setSupabaseQuotaRestricted] = useState<boolean>(false);
 
   // Tab for Notification Outlet Status (default null / tertutup agar dashboard tetap ringkas)
   const [notifTab, setNotifTab] = useState<'pending' | 'partial' | 'complete' | null>(null);
@@ -320,8 +322,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   }, []);
 
   // Load inspections from storage
-  const reloadInspections = useCallback(() => {
-    const list = StorageService.getInspections()
+  const reloadInspections = useCallback((forceReload = false) => {
+    const list = StorageService.getInspections(forceReload)
       .filter(
         (ins: ToiletInspectionRecord) =>
           ins.date === selectedDate &&
@@ -360,15 +362,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     outletId: string = formOutletId,
     toiletType: 'Pria' | 'Wanita' = formToiletType
   ): ToiletInspectionRecord | undefined => {
+    const normOutletId = resolveMigratedOutletId(outletId);
     const targetShow = Number(showNum);
-    const key = `${outletId}-${selectedDate}-show${targetShow}-${toiletType}`;
+    const key = `${normOutletId}-${selectedDate}-show${targetShow}-${toiletType}`;
     const fromMap = completedShowMap.get(key);
     if (fromMap) return fromMap;
 
     // Fallback to in-memory StorageService cache only if state hasn't flushed yet
     return StorageService.getInspections().find(
       (ins: ToiletInspectionRecord) =>
-        ins.outletId === outletId &&
+        resolveMigratedOutletId(ins.outletId) === normOutletId &&
         ins.date === selectedDate &&
         ins.type === toiletType &&
         Number(ins.showNumber) === targetShow &&
@@ -459,6 +462,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         m.pullToiletAssetsNow(),
       ]);
       await m.pullAllRemoteToLocal(true);
+      const billingBlocked = Boolean(
+        flushRes?.billingRestricted || m.isSupabaseBillingRestricted()
+      );
+      setSupabaseQuotaRestricted(billingBlocked);
       reloadInspections();
       reloadToiletAssets();
       refreshPendingSyncCount();
@@ -466,6 +473,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (remCount === 0 && (flushRes.cloudSynced || pushed)) {
         setStatusMessage('Seluruh laporan Show di perangkat ini berhasil disinkronkan ke Server Pusat!');
         setTimeout(() => setStatusMessage(''), 4000);
+      } else if (billingBlocked) {
+        setErrorMessage(
+          `Data di perangkat ini sudah ditarik/dikirim ke Server Worker lokal, tetapi Database Pusat (Supabase) sedang terblokir batas kuota Egress (HTTP 402). Perlu upgrade/reset kuota Supabase agar sinkronisasi antar-wilayah berjalan penuh.`
+        );
       } else if (remCount > 0) {
         setErrorMessage(
           `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik SINKRONKAN SHOW lagi.`
@@ -485,20 +496,27 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setIsSyncingLive(true);
     const outletToHeal =
       isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
+    const threeDaysAgoStr = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const useDeltaModeForActiveDate = selectedDate >= threeDaysAgoStr;
 
     import('../../lib/supabase')
       .then(async (m) => {
         try {
-          await m.flushPendingInspectionSyncs().catch(() => null);
+          const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
-          const [dateChanged, masterChanged, assetsChanged] = await Promise.all([
+          const [dateChanged, masterOrDeltaChanged, assetsChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-            m.mergeRemoteInspectionsToLocal(false),
+            m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
             m.pullToiletAssetsNow(),
           ]);
-          if (dateChanged || masterChanged) reloadInspections();
+          if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
+            setSupabaseQuotaRestricted(true);
+          }
+          if (dateChanged || masterOrDeltaChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
           refreshPendingSyncCount();
         } finally {
@@ -516,13 +534,19 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       import('../../lib/supabase')
         .then(async (m) => {
           if (StorageService.getPendingInspectionSyncIds().length > 0) {
-            await m.flushPendingInspectionSyncs().catch(() => null);
+            const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
+            if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
+              setSupabaseQuotaRestricted(true);
+            }
             refreshPendingSyncCount();
           }
           const [dateChanged, deltaChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
             m.mergeRemoteInspectionsToLocal(true),
           ]);
+          if (m.isSupabaseBillingRestricted()) {
+            setSupabaseQuotaRestricted(true);
+          }
           if (dateChanged || deltaChanged) reloadInspections();
         })
         .catch(() => {});
@@ -532,28 +556,39 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
-          await m.flushPendingInspectionSyncs().catch(() => null);
+          const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
-          const [dateChanged, masterChanged, assetsChanged] = await Promise.all([
+          const [dateChanged, masterOrDeltaChanged, assetsChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-            m.mergeRemoteInspectionsToLocal(false),
+            m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
             m.pullToiletAssetsNow(),
           ]);
-          if (dateChanged || masterChanged) reloadInspections();
+          if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
+            setSupabaseQuotaRestricted(true);
+          }
+          if (dateChanged || masterOrDeltaChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
           refreshPendingSyncCount();
         })
         .catch(() => {});
     };
 
-    const liveInterval = setInterval(runLiveInspectionSync, 8000);
+    const liveInterval = setInterval(runLiveInspectionSync, 5000);
 
     const handleStorageUpdate = (e: any) => {
+      const isNativeStorageEvent = e instanceof StorageEvent;
+      if (isNativeStorageEvent) {
+        StorageService.invalidateInspectionsCache();
+        reloadInspections(true);
+        reloadToiletAssets();
+        refreshPendingSyncCount();
+        return;
+      }
       const type = e?.detail?.type;
       if (!type || type === 'inspection' || type === 'all-reset') {
-        reloadInspections();
+        reloadInspections(type === 'all-reset');
       }
       if (!type || type === 'toilet-assets' || type === 'all-reset') {
         reloadToiletAssets();
@@ -563,12 +598,22 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
     };
 
+    const handleQuotaEvent = (e: any) => {
+      if (e?.detail?.restricted) {
+        setSupabaseQuotaRestricted(true);
+      }
+    };
+
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
+    window.addEventListener('storage', handleStorageUpdate);
+    window.addEventListener('cinema-xxi-supabase-quota', handleQuotaEvent);
     window.addEventListener('online', handleReconnectOrVisible);
     document.addEventListener('visibilitychange', handleReconnectOrVisible);
     return () => {
       clearInterval(liveInterval);
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
+      window.removeEventListener('storage', handleStorageUpdate);
+      window.removeEventListener('cinema-xxi-supabase-quota', handleQuotaEvent);
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
@@ -769,7 +814,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   ) => {
     const savedRecord = StorageService.saveInspection(record, true);
     const updatedInspections = StorageService.getInspections();
-    setInspections(updatedInspections);
+    reloadInspections();
     refreshPendingSyncCount();
 
     // Auto switch to next incomplete show after saving (deterministic check on updatedInspections)
@@ -814,17 +859,28 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     );
 
     let cloudOk = false;
+    let workerOk = false;
+    let billingRestricted = false;
     try {
       const m = await import('../../lib/supabase');
       const res = await m.syncInspectionToSupabaseDetailed(savedRecord);
       cloudOk = Boolean(res?.cloudSynced);
+      workerOk = Boolean(res?.workerSynced);
+      billingRestricted = Boolean(res?.billingRestricted || m.isSupabaseBillingRestricted());
       // Sekalian dorong jika ada show lain di HP yang sebelumnya masih tertunda
-      if (StorageService.getPendingInspectionSyncIds().length > 0) {
+      if (!billingRestricted && StorageService.getPendingInspectionSyncIds().length > 0) {
         const flushRes = await m.flushPendingInspectionSyncs();
         if (flushRes.cloudSynced && StorageService.getPendingInspectionSyncIds().length === 0) {
           cloudOk = true;
         }
+        if (flushRes.workerSynced) {
+          workerOk = true;
+        }
+        if (flushRes.billingRestricted) {
+          billingRestricted = true;
+        }
       }
+      setSupabaseQuotaRestricted(billingRestricted);
     } catch {
       cloudOk = false;
     } finally {
@@ -842,6 +898,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       setTimeout(() => {
         setStatusMessage('');
       }, 5000);
+    } else if (workerOk && billingRestricted) {
+      setErrorMessage('');
+      setStatusMessage(
+        `Show ${currentShow} (${targetToiletType}) tersimpan di HP & Live Worker (${savedRecord.time})${noteSuffix}. Namun Database Pusat (Supabase) sedang terhenti karena batas kuota Egress tercapai (HTTP 402), sehingga sinkronisasi lintas wilayah menunggu pemulihan kuota Supabase.`
+      );
+    } else if (workerOk) {
+      setStatusMessage('');
+      setErrorMessage(
+        `Show ${currentShow} tersimpan di HP & Worker (${savedRecord.time}), namun sinkronisasi ke Database Pusat (Supabase) tertunda. Pastikan sinyal stabil lalu klik "SINKRONKAN SHOW".`
+      );
     } else {
       setStatusMessage('');
       setErrorMessage(
@@ -972,18 +1038,22 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     return outlets.filter((o) => o.areaId === selectedAreaId);
   }, [outlets, areas, selectedAreaId]);
 
-  const filteredOutlets = useMemo(
-    () =>
-      areaScopedOutlets.filter((o) => {
-        const matchOutlet = selectedOutletFilter ? o.id === selectedOutletFilter : true;
-        return matchOutlet;
-      }),
-    [areaScopedOutlets, selectedOutletFilter]
-  );
+  const filteredOutlets = useMemo(() => {
+    const q = dashboardSearch.trim().toLowerCase();
+    return areaScopedOutlets.filter((o) => {
+      const matchOutlet = selectedOutletFilter
+        ? resolveMigratedOutletId(o.id) === resolveMigratedOutletId(selectedOutletFilter)
+        : true;
+      if (!matchOutlet) return false;
+      if (!q) return true;
+      const areaName = (areas.find((a) => a.id === o.areaId)?.name || '').toLowerCase();
+      return o.name.toLowerCase().includes(q) || areaName.includes(q);
+    });
+  }, [areaScopedOutlets, selectedOutletFilter, dashboardSearch, areas]);
 
   useEffect(() => {
     setDashboardPage(1);
-  }, [selectedAreaId, selectedOutletFilter, dashboardPageSize]);
+  }, [selectedAreaId, selectedOutletFilter, dashboardSearch, dashboardPageSize]);
 
   const dashboardTotalPages = Math.max(
     1,
@@ -1010,7 +1080,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const outletsCompliance = useMemo(
     () =>
       filteredOutlets.map((o) => {
-        const outletInspections = inspections.filter((ins) => ins.outletId === o.id);
+        const normId = resolveMigratedOutletId(o.id);
+        const outletInspections = inspections.filter(
+          (ins) => resolveMigratedOutletId(ins.outletId) === normId
+        );
         const completedShowsPria = [1, 2, 3, 4, 5].filter((sNum) =>
           outletInspections.some((ins) => ins.type === 'Pria' && Number(ins.showNumber) === sNum)
         ).length;
@@ -1062,12 +1135,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   // Filter laporan sesuai hak akses outlet (khusus Manager/Cleaner hanya menampilkan outlet masing-masing)
   const scopedInspections = useMemo(() => {
-    const allowedOutletIds = new Set(filteredOutlets.map((o) => o.id));
+    const allowedOutletIds = new Set(
+      filteredOutlets.map((o) => resolveMigratedOutletId(o.id))
+    );
     return inspections.filter((ins) => {
+      const normInsOutlet = resolveMigratedOutletId(ins.outletId);
       if (isManagerOrCleaner && currentUser?.outletId) {
-        return ins.outletId === currentUser.outletId;
+        return normInsOutlet === resolveMigratedOutletId(currentUser.outletId);
       }
-      return allowedOutletIds.has(ins.outletId);
+      return allowedOutletIds.has(normInsOutlet);
     });
   }, [filteredOutlets, inspections, isManagerOrCleaner, currentUser?.outletId]);
 
@@ -1271,10 +1347,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <div className="font-extrabold uppercase tracking-tight">
-                {pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat
+                {supabaseQuotaRestricted
+                  ? `${pendingSyncCount} Laporan Show Menunggu Pemulihan Kuota Server Pusat (Supabase HTTP 402)`
+                  : `${pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat`}
               </div>
               <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
-                Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.
+                {supabaseQuotaRestricted
+                  ? 'Data sudah aman di HP & Worker lokal, namun Database Pusat (Supabase) sedang membatasi koneksi karena kuota Egress penuh (exceed_egress_quota). Setelah kuota Supabase diaktifkan kembali, klik Kirim Sekarang untuk menyinkronkan ke seluruh cabang.'
+                  : 'Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.'}
               </p>
             </div>
           </div>
@@ -2549,6 +2629,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   onClick={() => {
                     setSelectedAreaId('');
                     setSelectedOutletFilter(isManagerOrCleaner ? currentUser!.outletId! : '');
+                    setDashboardSearch('');
                   }}
                   className="w-full py-2 px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition cursor-pointer"
                 >
@@ -2570,20 +2651,45 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </h3>
               </div>
 
-              <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-                <span className="text-[10px] font-bold uppercase text-slate-500">
-                  TAMPILKAN:
-                </span>
-                <select
-                  value={dashboardPageSize}
-                  onChange={(e) => setDashboardPageSize(Number(e.target.value))}
-                  className="text-xs font-extrabold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
-                >
-                  <option value={20}>20 Outlet</option>
-                  <option value={50}>50 Outlet</option>
-                  <option value={100}>100 Outlet</option>
-                  <option value={9999}>Semua ({filteredOutlets.length})</option>
-                </select>
+              <div className="flex flex-wrap items-center gap-2">
+                {!isManagerOrCleaner && (
+                  <div className="relative w-56 sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={dashboardSearch}
+                      onChange={(e) => setDashboardSearch(e.target.value)}
+                      placeholder="Cari cepat outlet (mis: cipanas)..."
+                      className="w-full pl-8 pr-7 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 focus:bg-white"
+                    />
+                    {dashboardSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDashboardSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Hapus pencarian"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-500">
+                    TAMPILKAN:
+                  </span>
+                  <select
+                    value={dashboardPageSize}
+                    onChange={(e) => setDashboardPageSize(Number(e.target.value))}
+                    className="text-xs font-extrabold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+                  >
+                    <option value={20}>20 Outlet</option>
+                    <option value={50}>50 Outlet</option>
+                    <option value={100}>100 Outlet</option>
+                    <option value={9999}>Semua ({filteredOutlets.length})</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -2606,6 +2712,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {paginatedDashboardOutlets.map((o) => {
+                    const normOutletId = resolveMigratedOutletId(o.id);
                     const areaName =
                       areas.find((a) => a.id === o.areaId)?.name || 'Belum Masuk Area';
                     return (['Pria', 'Wanita'] as const).map((toiletType) => {
@@ -2613,7 +2720,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                       const completedShowsCount = [1, 2, 3, 4, 5].filter((sNum) =>
                         inspections.some(
                           (ins: ToiletInspectionRecord) =>
-                            ins.outletId === o.id &&
+                            resolveMigratedOutletId(ins.outletId) === normOutletId &&
                             ins.type === toiletType &&
                             Number(ins.showNumber) === sNum
                         )
@@ -2621,7 +2728,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
                       const hasAnyR = inspections.some(
                         (ins: ToiletInspectionRecord) =>
-                          ins.outletId === o.id &&
+                          resolveMigratedOutletId(ins.outletId) === normOutletId &&
                           ins.type === toiletType &&
                           Object.values(ins.checklist || {}).includes('R')
                       );

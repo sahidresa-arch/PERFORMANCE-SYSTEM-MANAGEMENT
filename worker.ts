@@ -90,8 +90,8 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
   if (isDelta && baseList.length > 2600) {
     return baseList.slice(-2600);
   }
-  if (!isDelta && baseList.length > 8000) {
-    return baseList.slice(-8000);
+  if (!isDelta && baseList.length > 4000) {
+    return baseList.slice(-4000);
   }
   return baseList;
 }

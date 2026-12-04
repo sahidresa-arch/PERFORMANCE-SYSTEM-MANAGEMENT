@@ -147,6 +147,8 @@ export default function App() {
 
   const [, setGlobalSyncTick] = useState(0);
 
+  const [realtimeConfigRev, setRealtimeConfigRev] = useState(0);
+
   // Sync listener across windows / components & Supabase Realtime
   useEffect(() => {
     const handleStorageUpdate = (e: any) => {
@@ -154,22 +156,33 @@ export default function App() {
       if (type === 'auth' || type === 'all-reset') {
         setCurrentUser(StorageService.getCurrentUser());
       }
+      if (type === 'config') {
+        setRealtimeConfigRev((r) => r + 1);
+      }
       setGlobalSyncTick((t) => t + 1);
     };
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
     let cleanupSupabase: (() => void) | null = null;
+    let cancelled = false;
+    const isOutletScoped =
+      currentUser?.role === 'manager' || currentUser?.role === 'cleaner';
     import('./lib/supabase').then((m) => {
-      cleanupSupabase = m.setupSupabaseRealtimeSync();
+      if (cancelled) return;
+      cleanupSupabase = m.setupSupabaseRealtimeSync({
+        outletId: currentUser?.outletId,
+        isOutletScoped,
+      });
     });
 
     return () => {
+      cancelled = true;
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
       if (cleanupSupabase) cleanupSupabase();
     };
-  }, []);
+  }, [currentUser?.outletId, currentUser?.role, realtimeConfigRev]);
 
   useEffect(() => {
     const handleQuotaExceeded = () => setIsMapsQuotaExceeded(true);
