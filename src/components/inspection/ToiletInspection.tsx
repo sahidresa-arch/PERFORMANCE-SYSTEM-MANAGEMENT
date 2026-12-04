@@ -430,16 +430,26 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   );
 
   const [isSyncingLive, setIsSyncingLive] = useState(false);
+  const [isSavingInspection, setIsSavingInspection] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
+    StorageService.getPendingInspectionSyncIds().length
+  );
+
+  const refreshPendingSyncCount = useCallback(() => {
+    setPendingSyncCount(StorageService.getPendingInspectionSyncIds().length);
+  }, []);
 
   const handleManualInspectionSync = async () => {
     setIsSyncingLive(true);
+    setErrorMessage('');
     try {
       const m = await import('../../lib/supabase');
       const targetOutlet =
         isManagerOrCleaner && currentUser?.outletId
           ? currentUser.outletId
           : formOutletId || undefined;
-      await m.pushLocalInspectionsForOutletDate(targetOutlet, selectedDate);
+      const flushRes = await m.flushPendingInspectionSyncs();
+      const pushed = await m.pushLocalInspectionsForOutletDate(targetOutlet, selectedDate);
       await Promise.all([
         m.mergeRemoteInspectionsForDateToLocal(selectedDate),
         m.mergeRemoteInspectionsToLocal(false),
@@ -448,8 +458,18 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       await m.pullAllRemoteToLocal(true);
       reloadInspections();
       reloadToiletAssets();
+      refreshPendingSyncCount();
+      const remCount = StorageService.getPendingInspectionSyncIds().length;
+      if (remCount === 0 && (flushRes.cloudSynced || pushed)) {
+        setStatusMessage('Seluruh laporan Show di perangkat ini berhasil disinkronkan ke Server Pusat!');
+        setTimeout(() => setStatusMessage(''), 4000);
+      } else if (remCount > 0) {
+        setErrorMessage(
+          `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik SINKRONKAN SHOW lagi.`
+        );
+      }
     } catch {
-      // ignore
+      setErrorMessage('Gagal menyinkronkan ke Server Pusat. Periksa koneksi internet Anda lalu coba lagi.');
     } finally {
       setIsSyncingLive(false);
     }
@@ -458,6 +478,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   useEffect(() => {
     reloadInspections();
     reloadToiletAssets();
+    refreshPendingSyncCount();
     setIsSyncingLive(true);
     const outletToHeal =
       isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
@@ -465,6 +486,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     import('../../lib/supabase')
       .then(async (m) => {
         try {
+          await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
@@ -475,6 +497,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           ]);
           if (dateChanged || masterChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
+          refreshPendingSyncCount();
         } finally {
           setIsSyncingLive(false);
         }
@@ -487,6 +510,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
+          if (StorageService.getPendingInspectionSyncIds().length > 0) {
+            await m.flushPendingInspectionSyncs().catch(() => null);
+            refreshPendingSyncCount();
+          }
           const [dateChanged, deltaChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
             m.mergeRemoteInspectionsToLocal(true),
@@ -500,6 +527,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
+          await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
@@ -510,6 +538,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           ]);
           if (dateChanged || masterChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
+          refreshPendingSyncCount();
         })
         .catch(() => {});
     };
@@ -524,6 +553,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (!type || type === 'toilet-assets' || type === 'all-reset') {
         reloadToiletAssets();
       }
+      if (!type || type === 'inspection' || type === 'inspection-sync-status' || type === 'all-reset') {
+        refreshPendingSyncCount();
+      }
     };
 
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
@@ -535,7 +567,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
-  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets]);
+  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, refreshPendingSyncCount]);
 
   // Guard Check: Check if an inspection already exists for this exact combination
   const existingRecord = getShowRecord(formShowNumber, formOutletId, formToiletType);
@@ -669,13 +701,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setErrorMessage('');
   };
 
-  const commitInspectionSave = (
+  const commitInspectionSave = async (
     record: ToiletInspectionRecord,
     extraNote?: string
   ) => {
-    const savedRecord = StorageService.saveInspection(record);
+    const savedRecord = StorageService.saveInspection(record, true);
     const updatedInspections = StorageService.getInspections();
     setInspections(updatedInspections);
+    refreshPendingSyncCount();
 
     // Auto switch to next incomplete show after saving (deterministic check on updatedInspections)
     manualShowRef.current = null;
@@ -709,19 +742,49 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
     if (!allCompletedNow) {
       setFormShowNumber(nextIncomplete as 1 | 2 | 3 | 4 | 5);
-      setStatusMessage(
-        `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan (${savedRecord.time})${noteSuffix}! Otomatis lanjut ke Show ${nextIncomplete} yang siap diceklis.`
-      );
     } else {
       setFormShowNumber(5);
-      setStatusMessage(
-        `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan (${savedRecord.time})${noteSuffix}! Semua Show (1-5) untuk Toilet ${targetToiletType} telah selesai.`
-      );
     }
 
-    setTimeout(() => {
+    setIsSavingInspection(true);
+    setStatusMessage(
+      `Menyimpan & mengirim Show ${currentShow} (${targetToiletType}) ke Server Pusat...`
+    );
+
+    let cloudOk = false;
+    try {
+      const m = await import('../../lib/supabase');
+      const res = await m.syncInspectionToSupabaseDetailed(savedRecord);
+      cloudOk = Boolean(res?.cloudSynced);
+      // Sekalian dorong jika ada show lain di HP yang sebelumnya masih tertunda
+      if (StorageService.getPendingInspectionSyncIds().length > 0) {
+        const flushRes = await m.flushPendingInspectionSyncs();
+        if (flushRes.cloudSynced && StorageService.getPendingInspectionSyncIds().length === 0) {
+          cloudOk = true;
+        }
+      }
+    } catch {
+      cloudOk = false;
+    } finally {
+      setIsSavingInspection(false);
+      refreshPendingSyncCount();
+    }
+
+    if (cloudOk) {
+      setStatusMessage(
+        !allCompletedNow
+          ? `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan & Terkirim ke Server Pusat (${savedRecord.time})${noteSuffix}! Otomatis lanjut ke Show ${nextIncomplete}.`
+          : `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan & Terkirim ke Server Pusat (${savedRecord.time})${noteSuffix}! Semua Show (1-5) untuk Toilet ${targetToiletType} telah selesai.`
+      );
+      setTimeout(() => {
+        setStatusMessage('');
+      }, 5000);
+    } else {
       setStatusMessage('');
-    }, 4500);
+      setErrorMessage(
+        `Show ${currentShow} tersimpan di HP (${savedRecord.time}), namun BELUM terkirim ke Server Pusat karena sinyal lemah/offline. Jangan langsung tutup halaman — pindah ke sinyal lebih stabil lalu klik "SINKRONKAN SHOW".`
+      );
+    }
   };
 
   const handleSaveInspection = (e: React.FormEvent) => {
@@ -1138,6 +1201,31 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           </div>
         </div>
       </div>
+
+      {pendingSyncCount > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start space-x-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-extrabold uppercase tracking-tight">
+                {pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat
+              </div>
+              <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
+                Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleManualInspectionSync}
+            disabled={isSyncingLive}
+            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 text-white text-xs font-black uppercase tracking-wide shrink-0 cursor-pointer transition flex items-center space-x-1.5 shadow-xs whitespace-nowrap"
+          >
+            <RotateCcw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
+            <span>{isSyncingLive ? 'Mengirim...' : 'Kirim Sekarang'}</span>
+          </button>
+        </div>
+      )}
 
       {statusMessage && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center space-x-2 animate-in fade-in shadow-sm">
@@ -1670,12 +1758,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
                 <button
                   type="submit"
-                  disabled={!currentShowUnlocked}
+                  disabled={!currentShowUnlocked || isSavingInspection}
                   className="px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 hover:from-amber-400 hover:to-amber-600 disabled:from-slate-300 disabled:to-slate-400 text-white text-xs font-black uppercase tracking-wider flex items-center space-x-2 shadow-md shadow-amber-500/25 active:scale-[0.99] transition cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4 text-white" />
                   <span>
-                    {existingRecord
+                    {isSavingInspection
+                      ? `MENGIRIM SHOW ${formShowNumber} KE SERVER...`
+                      : existingRecord
                       ? `PERBARUI SHOW ${formShowNumber} & LANJUT`
                       : `SIMPAN SHOW ${formShowNumber} & BUKA SHOW BERIKUTNYA`}
                   </span>

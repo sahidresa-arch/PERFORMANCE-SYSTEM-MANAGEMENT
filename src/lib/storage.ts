@@ -78,6 +78,7 @@ const KEYS = {
 };
 
 const RECENT_INSPECTIONS_KEY = 'cinema_xxi_recent_inspections_v2';
+const PENDING_INSPECTION_SYNC_KEY = 'cinema_xxi_pending_inspection_sync_v1';
 const RECENT_SALES_KEY = 'cinema_xxi_recent_sales_v1';
 const USER_SALES_OVERRIDES_KEY = 'cinema_xxi_user_sales_overrides';
 let cachedInspectionsList: ToiletInspectionRecord[] | null = null;
@@ -1691,6 +1692,49 @@ export const StorageService = {
   },
 
   // Toilet Inspections (Multi-Layer Additive Persistence per Outlet + Date + Show + Type + In-Memory Session Guard)
+  getPendingInspectionSyncIds(): string[] {
+    try {
+      const raw = localStorage.getItem(PENDING_INSPECTION_SYNC_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string' && id.length > 0) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  markInspectionPendingSync(canonicalId: string) {
+    if (!canonicalId) return;
+    try {
+      const cur = this.getPendingInspectionSyncIds();
+      if (!cur.includes(canonicalId)) {
+        localStorage.setItem(PENDING_INSPECTION_SYNC_KEY, JSON.stringify([...cur, canonicalId]));
+        this.broadcastChange('inspection-sync-status');
+      }
+    } catch {
+      // ignore
+    }
+  },
+
+  clearInspectionPendingSync(canonicalIds: string | string[]) {
+    const idList = Array.isArray(canonicalIds) ? canonicalIds : [canonicalIds];
+    if (idList.length === 0) return;
+    try {
+      const removeSet = new Set(idList);
+      const cur = this.getPendingInspectionSyncIds();
+      const next = cur.filter((id) => !removeSet.has(id));
+      if (next.length !== cur.length) {
+        if (next.length === 0) {
+          localStorage.removeItem(PENDING_INSPECTION_SYNC_KEY);
+        } else {
+          localStorage.setItem(PENDING_INSPECTION_SYNC_KEY, JSON.stringify(next));
+        }
+        this.broadcastChange('inspection-sync-status');
+      }
+    } catch {
+      // ignore
+    }
+  },
+
   invalidateInspectionsCache() {
     cachedInspectionsList = null;
   },
@@ -1863,7 +1907,7 @@ export const StorageService = {
     return finalList;
   },
 
-  saveInspection(record: ToiletInspectionRecord): ToiletInspectionRecord {
+  saveInspection(record: ToiletInspectionRecord, skipBackgroundSync = false): ToiletInspectionRecord {
     const nowIso = new Date().toISOString();
     const showNum = Number(record.showNumber) || 1;
     const canonicalId = `${record.outletId}-${record.date}-show${showNum}-${record.type}`;
@@ -1876,6 +1920,8 @@ export const StorageService = {
 
     // Pin in session memory so background sync or localStorage quota can NEVER lose this record
     sessionSavedInspectionsMap.set(canonicalId, normalizedRecord);
+    // Tandai antrean wajib terkirim ke Cloud Server hingga terbukti cloudSynced
+    this.markInspectionPendingSync(canonicalId);
 
     const list = [...this.getInspections()];
     const idx = list.findIndex(
@@ -1897,10 +1943,12 @@ export const StorageService = {
 
     this.broadcastChange('inspection');
 
-    // Asynchronous background sync ke Supabase & Internal Server jika terhubung
-    import('./supabase')
-      .then((m) => m.syncInspectionToSupabase(normalizedRecord))
-      .catch(() => {});
+    if (!skipBackgroundSync) {
+      // Asynchronous background sync ke Supabase & Internal Server jika terhubung
+      import('./supabase')
+        .then((m) => m.syncInspectionToSupabase(normalizedRecord))
+        .catch(() => {});
+    }
 
     return normalizedRecord;
   },

@@ -1687,6 +1687,8 @@ export async function syncInspectionToSupabaseDetailed(
     });
     if (!normalizedRecord) return { saved: false, cloudSynced: false };
 
+    StorageService.markInspectionPendingSync(normalizedRecord.id);
+
     const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
     for (const [k, v] of recentInspectionsDeltaMap.entries()) {
@@ -1736,8 +1738,9 @@ export async function syncInspectionToSupabaseDetailed(
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
 
-    // 1. Atomic ~2KB Per-Outlet-Per-Date Row (Anti-eviction untuk 260+ outlet, nol bentrok antar-outlet) + Delta Row
-    const upsertRes: any = await client.from('cinema_sales').upsert(
+    // 1. PRIORITAS UTAMA: Kirim row atomik ~2KB Per-Outlet-Per-Date secara terpisah
+    // agar tidak ikut gagal/timeout jika _DELTA__ besar saat sinyal 4G di toilet lemah.
+    const perDateUpsertRes: any = await client.from('cinema_sales').upsert(
       [
         {
           id: perOutletDateRowId,
@@ -1746,31 +1749,44 @@ export async function syncInspectionToSupabaseDetailed(
           shows: lightweightDeltaPayload as any,
           updated_at: nowIso,
         },
-        {
-          id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
-          outlet_id: '__SYSTEM_SYNC__',
-          date: '2026-01-01',
-          shows: lightweightDeltaPayload as any,
-          updated_at: nowIso,
-        },
       ],
       { onConflict: 'id' }
     );
 
-    const saved = !upsertRes?.error;
-    const cloudSynced = Boolean(upsertRes?.cloudSynced);
+    const saved = !perDateUpsertRes?.error;
+    const cloudSynced = Boolean(perDateUpsertRes?.cloudSynced);
 
-    // Jika Supabase Cloud gagal / timeout saat sinyal di toilet lemah, jadwalkan auto-retry di background
-    if (!saved || !cloudSynced) {
+    if (cloudSynced) {
+      StorageService.clearInspectionPendingSync(
+        lightweightDeltaPayload.map((item) => item.id)
+      );
+    } else {
+      // Jadwalkan auto-retry cepat di background (selain antrean persisten di localStorage)
       setTimeout(() => {
-        pushLocalInspectionsForOutletDate(normalizedRecord.outletId, normalizedRecord.date).catch(() => {});
+        flushPendingInspectionSyncs().catch(() => {});
       }, 2500);
       setTimeout(() => {
-        pushLocalInspectionsForOutletDate(normalizedRecord.outletId, normalizedRecord.date).catch(() => {});
+        flushPendingInspectionSyncs().catch(() => {});
       }, 7500);
     }
 
-    // 2. Debounce Master Archive singkat (300ms) sebagai arsip cadangan
+    // 2. Non-blocking background sync ke _DELTA__ agar tidak menahan UI cleaner
+    Promise.resolve(
+      client.from('cinema_sales').upsert(
+        [
+          {
+            id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
+            outlet_id: '__SYSTEM_SYNC__',
+            date: '2026-01-01',
+            shows: lightweightDeltaPayload as any,
+            updated_at: nowIso,
+          },
+        ],
+        { onConflict: 'id' }
+      )
+    ).catch(() => {});
+
+    // 3. Debounce Master Archive singkat (300ms) sebagai arsip cadangan
     for (const item of lightweightDeltaPayload) {
       pendingArchiveInspections.set(item.id, item);
     }
@@ -1808,9 +1824,7 @@ export async function syncInspectionToSupabaseDetailed(
   } catch (e) {
     console.warn('Supabase inspection sync error:', e);
     setTimeout(() => {
-      if (record?.outletId && record?.date) {
-        pushLocalInspectionsForOutletDate(record.outletId, record.date).catch(() => {});
-      }
+      flushPendingInspectionSyncs().catch(() => {});
     }, 3000);
     return { saved: false, cloudSynced: false };
   }
@@ -1818,12 +1832,158 @@ export async function syncInspectionToSupabaseDetailed(
 
 export async function syncInspectionToSupabase(record: ToiletInspectionRecord): Promise<boolean> {
   const res = await syncInspectionToSupabaseDetailed(record);
-  return res.saved;
+  return res.cloudSynced || res.saved;
+}
+
+let inFlightPendingInspectionFlush: Promise<{ flushed: number; remaining: number; cloudSynced: boolean }> | null = null;
+
+/**
+ * Mengirim ulang seluruh laporan inspeksi di HP yang masih tertunda di antrean lokal
+ * agar otomatis masuk ke Server Pusat saat sinyal kembali stabil atau link dibuka ulang.
+ */
+export async function flushPendingInspectionSyncs(): Promise<{
+  flushed: number;
+  remaining: number;
+  cloudSynced: boolean;
+}> {
+  if (inFlightPendingInspectionFlush) {
+    return inFlightPendingInspectionFlush;
+  }
+
+  inFlightPendingInspectionFlush = (async () => {
+    const pendingIds = StorageService.getPendingInspectionSyncIds();
+    if (pendingIds.length === 0) {
+      return { flushed: 0, remaining: 0, cloudSynced: true };
+    }
+
+    const client = getSupabase();
+    if (!client) {
+      return { flushed: 0, remaining: pendingIds.length, cloudSynced: false };
+    }
+
+    try {
+      const localList = StorageService.getInspections();
+      const normalizedById = new Map<string, ToiletInspectionRecord>();
+      const byGroup = new Map<string, { date: string; outletId: string; items: ToiletInspectionRecord[] }>();
+
+      for (const raw of localList) {
+        const norm = normalizeInspectionItem(raw);
+        if (!norm) continue;
+        normalizedById.set(norm.id, norm);
+        const groupKey = `${norm.date}__${norm.outletId}`;
+        const existingGroup = byGroup.get(groupKey);
+        if (existingGroup) {
+          existingGroup.items.push(norm);
+        } else {
+          byGroup.set(groupKey, { date: norm.date, outletId: norm.outletId, items: [norm] });
+        }
+      }
+
+      const orphanIds: string[] = [];
+      const targetGroupKeys = new Set<string>();
+      for (const id of pendingIds) {
+        const rec = normalizedById.get(id);
+        if (!rec) {
+          orphanIds.push(id);
+        } else {
+          targetGroupKeys.add(`${rec.date}__${rec.outletId}`);
+        }
+      }
+
+      if (orphanIds.length > 0) {
+        StorageService.clearInspectionPendingSync(orphanIds);
+      }
+
+      if (targetGroupKeys.size === 0) {
+        return { flushed: 0, remaining: 0, cloudSynced: true };
+      }
+
+      const nowIso = new Date().toISOString();
+      const perDateOutletRows: any[] = [];
+      const coveredIds: string[] = [];
+      const flatPayload: ToiletInspectionRecord[] = [];
+
+      for (const groupKey of targetGroupKeys) {
+        const grp = byGroup.get(groupKey);
+        if (!grp || grp.items.length === 0) continue;
+        const rowId = `__INSP_DATE_${groupKey}`;
+        recordSyncTimestamp(rowId, nowIso, true);
+        const itemsWithTs = grp.items.map((item) => ({
+          ...item,
+          updatedAt: (item as any).updatedAt || nowIso,
+        }));
+        perDateOutletRows.push({
+          id: rowId,
+          outlet_id: grp.outletId,
+          date: grp.date,
+          shows: itemsWithTs as any,
+          updated_at: nowIso,
+        });
+        for (const item of itemsWithTs) {
+          coveredIds.push(item.id);
+          flatPayload.push(item as ToiletInspectionRecord);
+        }
+      }
+
+      if (perDateOutletRows.length === 0) {
+        return { flushed: 0, remaining: StorageService.getPendingInspectionSyncIds().length, cloudSynced: false };
+      }
+
+      const perDateRes: any = await client
+        .from('cinema_sales')
+        .upsert(perDateOutletRows, { onConflict: 'id' });
+
+      const cloudSynced = Boolean(perDateRes?.cloudSynced);
+      if (cloudSynced) {
+        StorageService.clearInspectionPendingSync(coveredIds);
+
+        // Non-blocking update ke _DELTA__ setelah row atomik berhasil masuk ke Supabase
+        recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
+        Promise.resolve(
+          client.from('cinema_sales').upsert(
+            [
+              {
+                id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
+                outlet_id: '__SYSTEM_SYNC__',
+                date: '2026-01-01',
+                shows: flatPayload.slice(-500) as any,
+                updated_at: nowIso,
+              },
+            ],
+            { onConflict: 'id' }
+          )
+        ).catch(() => {});
+
+        return {
+          flushed: coveredIds.length,
+          remaining: StorageService.getPendingInspectionSyncIds().length,
+          cloudSynced: true,
+        };
+      }
+
+      return {
+        flushed: 0,
+        remaining: StorageService.getPendingInspectionSyncIds().length,
+        cloudSynced: false,
+      };
+    } catch {
+      return {
+        flushed: 0,
+        remaining: StorageService.getPendingInspectionSyncIds().length,
+        cloudSynced: false,
+      };
+    }
+  })().finally(() => {
+    inFlightPendingInspectionFlush = null;
+  });
+
+  return inFlightPendingInspectionFlush;
 }
 
 /**
  * Dorong (Force-Push) seluruh data Card Inspection lokal untuk outlet & tanggal tertentu (atau 3 hari terakhir)
- * ke Server (Per-Outlet-Date __INSP_DATE_, Delta, dan Master Archive) agar data yang tersimpan saat sinyal lemah langsung masuk ke Dashboard.
+ * ke Server (Per-Outlet-Date __INSP_DATE_ terpisah agar anti-timeout + background Delta/Master Archive)
+ * agar data yang tersimpan saat sinyal lemah langsung masuk ke Dashboard.
  */
 export async function pushLocalInspectionsForOutletDate(
   outletId?: string,
@@ -1884,13 +2044,22 @@ export async function pushLocalInspectionsForOutletDate(
       };
     });
 
+    // 1. Kirim row atomik __INSP_DATE_ secara terpisah terlebih dahulu agar cepat & anti-timeout
+    const perDateRes: any = await client
+      .from('cinema_sales')
+      .upsert(perDateOutletRows, { onConflict: 'id' });
+
+    const perDateCloudSynced = Boolean(perDateRes?.cloudSynced);
+    if (perDateCloudSynced) {
+      StorageService.clearInspectionPendingSync(payload.map((item) => item.id));
+    }
+
+    // 2. Jalankan sync _DELTA__ dan Master Archive di background secara terpisah
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
     recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
-
-    const [{ error: errPerDate }, { error: errMaster }] = await Promise.all([
+    Promise.allSettled([
       client.from('cinema_sales').upsert(
         [
-          ...perDateOutletRows,
           {
             id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
             outlet_id: '__SYSTEM_SYNC__',
@@ -1913,9 +2082,9 @@ export async function pushLocalInspectionsForOutletDate(
         ],
         { onConflict: 'id' }
       ),
-    ]);
+    ]).catch(() => {});
 
-    return !errPerDate || !errMaster;
+    return perDateCloudSynced;
   } catch (e) {
     console.warn('Force-push local inspections error:', e);
     return false;
@@ -2271,10 +2440,21 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
         recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', nowIso, true);
         recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
 
-        Promise.all([
+        Promise.resolve(
+          client
+            .from('cinema_sales')
+            .upsert(perDateOutletRows, { onConflict: 'id' })
+        )
+          .then((res: any) => {
+            if (res?.cloudSynced) {
+              StorageService.clearInspectionPendingSync(batchToPush.map((item) => item.id));
+            }
+          })
+          .catch(() => {});
+
+        Promise.allSettled([
           client.from('cinema_sales').upsert(
             [
-              ...perDateOutletRows,
               {
                 id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
                 outlet_id: '__SYSTEM_SYNC__',
@@ -4646,17 +4826,24 @@ export function setupSupabaseRealtimeSync(): () => void {
     return () => {};
   }
 
-  // 1. Tarik semua pembaruan terbaru dari server/cloud terlebih dahulu, lalu seed data lokal yang belum ada di server
+  // 1. Dorong antrean laporan inspeksi lokal yang tertunda, lalu tarik pembaruan terbaru dari server/cloud
+  flushPendingInspectionSyncs().catch(() => {});
   pullAllRemoteToLocal(true).finally(() => {
     seedInternalServerFromLocalDevice();
   });
 
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') {
+      flushPendingInspectionSyncs().catch(() => {});
       pullAllRemoteToLocal(false);
     }
   };
+  const handleOnline = () => {
+    flushPendingInspectionSyncs().catch(() => {});
+    pullAllRemoteToLocal(false);
+  };
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('online', handleOnline);
 
   const applyRealtimeOccupancyUpdate = (outletIdRaw: string, dateRaw: string, rows: any[], updatedAt?: string) => {
     if (!outletIdRaw || !dateRaw || !Array.isArray(rows) || rows.length === 0) return;
@@ -4776,6 +4963,7 @@ export function setupSupabaseRealtimeSync(): () => void {
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
       if (eventSource) {
         try {
           eventSource.close();
@@ -4799,6 +4987,7 @@ export function setupSupabaseRealtimeSync(): () => void {
     }, 6000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
       if (eventSource) {
         try {
           eventSource.close();

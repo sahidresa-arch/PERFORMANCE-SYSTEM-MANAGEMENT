@@ -11,7 +11,6 @@ import { resolveMigratedOutletId } from '../../lib/data/aparExtraOutlets';
 import {
   Bath,
   Building2,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -21,7 +20,7 @@ import {
   Edit3,
   Lock,
   MapPin,
-  PlusCircle,
+  Plus,
   Search,
 } from 'lucide-react';
 
@@ -40,12 +39,11 @@ const getCategoryTotal = (cat?: ToiletAssetCategoryData): number => {
   return cat.items.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
 };
 
-const formatCategorySummaryText = (cat?: ToiletAssetCategoryData): string => {
+const formatCategoryBrandsText = (cat?: ToiletAssetCategoryData): string => {
   if (!cat) return '-';
-  if (cat.none || !Array.isArray(cat.items) || cat.items.length === 0) return '0 unit';
-  const total = getCategoryTotal(cat);
-  const brands = cat.items.map((it) => `${it.brand} (${it.count})`).join(', ');
-  return `${total} unit • ${brands}`;
+  if (cat.none || !Array.isArray(cat.items) || cat.items.length === 0) return '-';
+  if (cat.items.length === 1) return cat.items[0].brand || '-';
+  return cat.items.map((it) => `${it.brand} (${it.count})`).join(', ');
 };
 
 const sideMatchesSearch = (side: ToiletAssetSideData | undefined, q: string): boolean => {
@@ -72,7 +70,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'complete' | 'partial' | 'empty'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
-  const [pageSize, setPageSize] = useState<number>(20);
+  const [pageSize, setPageSize] = useState<number>(50);
   const [exporting, setExporting] = useState<boolean>(false);
 
   const areaNameById = useMemo(() => {
@@ -146,15 +144,16 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
     setPage(1);
   }, [selectedAreaId, statusFilter, searchQuery, pageSize]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredOutlets.length / pageSize));
+  const effectivePageSize = pageSize >= 9999 ? Math.max(1, filteredOutlets.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredOutlets.length / effectivePageSize));
   const safePage = Math.min(page, totalPages);
-  const startIdx = (safePage - 1) * pageSize;
+  const startIdx = (safePage - 1) * effectivePageSize;
   const paginatedOutlets = useMemo(
-    () => filteredOutlets.slice(startIdx, startIdx + pageSize),
-    [filteredOutlets, startIdx, pageSize]
+    () => filteredOutlets.slice(startIdx, startIdx + effectivePageSize),
+    [filteredOutlets, startIdx, effectivePageSize]
   );
 
-  // KPI Aggregates across filteredOutlets
+  // KPI & Footer Aggregates across filteredOutlets
   const stats = useMemo(() => {
     let completeOutlets = 0;
     let priaFilledCount = 0;
@@ -206,31 +205,167 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
   const handleExportExcel = async () => {
     setExporting(true);
     try {
-      const XLSX = await import('xlsx');
-      const rows = filteredOutlets.map((o, idx) => {
+      const XLSXMod: any = await import('xlsx-js-style');
+      const XLSX = XLSXMod.default || XLSXMod;
+
+      // Exact 3-row grouped header matching the revised table design
+      const headerRow1 = [
+        'OUTLET',
+        'TOILET PRIA',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'TOILET WANITA',
+        '',
+        '',
+        '',
+      ];
+      const headerRow2 = [
+        '',
+        'URINOIR',
+        '',
+        'CLOSET',
+        '',
+        'WASTAFEL',
+        '',
+        'CLOSET',
+        '',
+        'WASTAFEL',
+        '',
+      ];
+      const headerRow3 = [
+        '',
+        'TOTAL',
+        'MERK',
+        'TOTAL',
+        'MERK',
+        'TOTAL',
+        'MERK',
+        'TOTAL',
+        'MERK',
+        'TOTAL',
+        'MERK',
+      ];
+
+      const bodyRows = filteredOutlets.map((o) => {
         const rec = assetByOutletId.get(resolveMigratedOutletId(o.id));
-        const areaName = areaNameById.get(o.areaId) || 'Belum Masuk Area';
-        return {
-          No: idx + 1,
-          Area: areaName,
-          'Nama Outlet': o.name,
-          'Pria - Closet (Unit)': rec?.pria ? getCategoryTotal(rec.pria.closet) : 0,
-          'Pria - Merk Closet': formatCategorySummaryText(rec?.pria?.closet),
-          'Pria - Urinoir (Unit)': rec?.pria ? getCategoryTotal(rec.pria.urinoir) : 0,
-          'Pria - Merk Urinoir': formatCategorySummaryText(rec?.pria?.urinoir),
-          'Pria - Wastafel (Unit)': rec?.pria ? getCategoryTotal(rec.pria.wastafel) : 0,
-          'Pria - Merk Wastafel': formatCategorySummaryText(rec?.pria?.wastafel),
-          'Wanita - Closet (Unit)': rec?.wanita ? getCategoryTotal(rec.wanita.closet) : 0,
-          'Wanita - Merk Closet': formatCategorySummaryText(rec?.wanita?.closet),
-          'Wanita - Urinoir (Unit)': rec?.wanita ? getCategoryTotal(rec.wanita.urinoir) : 0,
-          'Wanita - Merk Urinoir': formatCategorySummaryText(rec?.wanita?.urinoir),
-          'Wanita - Wastafel (Unit)': rec?.wanita ? getCategoryTotal(rec.wanita.wastafel) : 0,
-          'Wanita - Merk Wastafel': formatCategorySummaryText(rec?.wanita?.wastafel),
-          'Diperbarui Oleh': rec?.updatedBy || '-',
-        };
+        const pUrinoir = rec?.pria?.urinoir;
+        const pCloset = rec?.pria?.closet;
+        const pWastafel = rec?.pria?.wastafel;
+        const wCloset = rec?.wanita?.closet;
+        const wWastafel = rec?.wanita?.wastafel;
+
+        return [
+          o.name,
+          pUrinoir ? getCategoryTotal(pUrinoir) : '-',
+          formatCategoryBrandsText(pUrinoir),
+          pCloset ? getCategoryTotal(pCloset) : '-',
+          formatCategoryBrandsText(pCloset),
+          pWastafel ? getCategoryTotal(pWastafel) : '-',
+          formatCategoryBrandsText(pWastafel),
+          wCloset ? getCategoryTotal(wCloset) : '-',
+          formatCategoryBrandsText(wCloset),
+          wWastafel ? getCategoryTotal(wWastafel) : '-',
+          formatCategoryBrandsText(wWastafel),
+        ];
       });
 
-      const ws = XLSX.utils.json_to_sheet(rows);
+      const totalRow = [
+        `TOTAL (${filteredOutlets.length} Outlet)`,
+        stats.urinoirPria,
+        '',
+        stats.closetPria,
+        '',
+        stats.wastafelPria,
+        '',
+        stats.closetWanita,
+        '',
+        stats.wastafelWanita,
+        '',
+      ];
+
+      const aoa = [headerRow1, headerRow2, headerRow3, ...bodyRows, totalRow];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+      ws['!merges'] = [
+        { s: { r: 0, c: 0 }, e: { r: 2, c: 0 } }, // OUTLET
+        { s: { r: 0, c: 1 }, e: { r: 0, c: 6 } }, // TOILET PRIA
+        { s: { r: 0, c: 7 }, e: { r: 0, c: 10 } }, // TOILET WANITA
+        { s: { r: 1, c: 1 }, e: { r: 1, c: 2 } }, // PRIA URINOIR
+        { s: { r: 1, c: 3 }, e: { r: 1, c: 4 } }, // PRIA CLOSET
+        { s: { r: 1, c: 5 }, e: { r: 1, c: 6 } }, // PRIA WASTAFEL
+        { s: { r: 1, c: 7 }, e: { r: 1, c: 8 } }, // WANITA CLOSET
+        { s: { r: 1, c: 9 }, e: { r: 1, c: 10 } }, // WANITA WASTAFEL
+      ];
+
+      const thinBorder = {
+        top: { style: 'thin', color: { rgb: '94A3B8' } },
+        bottom: { style: 'thin', color: { rgb: '94A3B8' } },
+        left: { style: 'thin', color: { rgb: '94A3B8' } },
+        right: { style: 'thin', color: { rgb: '94A3B8' } },
+      };
+
+      const headerStyle = (bgHex: string, fgHex = '0F172A') => ({
+        font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: fgHex } },
+        fill: { fgColor: { rgb: bgHex } },
+        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+        border: {
+          top: { style: 'medium', color: { rgb: '334155' } },
+          bottom: { style: 'thin', color: { rgb: '334155' } },
+          left: { style: 'thin', color: { rgb: '334155' } },
+          right: { style: 'thin', color: { rgb: '334155' } },
+        },
+      });
+
+      for (let r = 0; r < aoa.length; r++) {
+        for (let c = 0; c <= 10; c++) {
+          const ref = XLSX.utils.encode_cell({ r, c });
+          if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+
+          if (r <= 2) {
+            const bg = c === 0 ? 'F1F5F9' : c <= 6 ? 'EFF6FF' : 'FFF1F2';
+            const fg = c === 0 ? '0F172A' : c <= 6 ? '1E3A8A' : '881337';
+            ws[ref].s = headerStyle(bg, fg);
+          } else if (r === aoa.length - 1) {
+            ws[ref].s = {
+              font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '0F172A' } },
+              fill: { fgColor: { rgb: 'FEF3C7' } },
+              alignment: { horizontal: c === 0 ? 'left' : 'center', vertical: 'center' },
+              border: thinBorder,
+            };
+          } else {
+            const isTotalCol = c === 1 || c === 3 || c === 5 || c === 7 || c === 9;
+            ws[ref].s = {
+              font: {
+                name: 'Calibri',
+                sz: 10,
+                bold: c === 0 || isTotalCol,
+                color: { rgb: '1E293B' },
+              },
+              fill: { fgColor: { rgb: r % 2 === 0 ? 'FFFFFF' : 'F8FAFC' } },
+              alignment: {
+                horizontal: c === 0 ? 'left' : 'center',
+                vertical: 'center',
+                wrapText: true,
+              },
+              border: thinBorder,
+            };
+          }
+        }
+      }
+
+      ws['!cols'] = [
+        { wch: 30 }, // OUTLET
+        { wch: 9 }, { wch: 22 }, // PRIA URINOIR
+        { wch: 9 }, { wch: 22 }, // PRIA CLOSET
+        { wch: 9 }, { wch: 22 }, // PRIA WASTAFEL
+        { wch: 9 }, { wch: 22 }, // WANITA CLOSET
+        { wch: 9 }, { wch: 22 }, // WANITA WASTAFEL
+      ];
+      ws['!rows'] = [{ hpt: 24 }, { hpt: 22 }, { hpt: 20 }];
+
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Data Aset Toilet');
       const today = new Date().toISOString().slice(0, 10);
@@ -242,156 +377,74 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
     }
   };
 
-  const renderCategoryCell = (
-    label: string,
-    icon: React.ReactNode,
-    cat?: ToiletAssetCategoryData
-  ) => {
-    const total = getCategoryTotal(cat);
-    return (
-      <div className="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center space-x-1.5 text-[11px] font-extrabold text-slate-700">
-            {icon}
-            <span>{label}</span>
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
-              !cat
-                ? 'bg-slate-100 text-slate-400'
-                : cat.none || total === 0
-                ? 'bg-slate-100 text-slate-600'
-                : 'bg-amber-100 text-amber-900 border border-amber-200'
-            }`}
-          >
-            {!cat ? 'Belum Diisi' : `${total} Unit`}
-          </span>
-        </div>
-
-        {cat && (
-          <div className="flex flex-wrap gap-1">
-            {cat.none || !cat.items || cat.items.length === 0 ? (
-              <span className="text-[10px] font-semibold text-slate-400 italic">
-                Tidak ada unit
-              </span>
-            ) : (
-              cat.items.map((item) => (
-                <span
-                  key={item.id || `${item.brand}_${item.count}`}
-                  className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-800"
-                >
-                  <span>{item.brand}</span>
-                  <span className="text-purple-700 font-black tabular-nums">({item.count})</span>
-                </span>
-              ))
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderSidePanel = (
+  // Renders the 2-column pair: [TOTAL | MERK]
+  const renderPairCells = (
+    cat: ToiletAssetCategoryData | undefined,
     outlet: Outlet,
     toiletType: 'Pria' | 'Wanita',
-    side?: ToiletAssetSideData
+    isGroupEnd = false
   ) => {
-    const isPria = toiletType === 'Pria';
-    const isFilled = StorageService.isToiletAssetSideComplete(side);
+    const total = getCategoryTotal(cat);
+    const hasItems = Boolean(
+      cat && !cat.none && Array.isArray(cat.items) && cat.items.length > 0 && total > 0
+    );
+    const cellClickProps = canEdit
+      ? {
+          onClick: () => onEditSide(outlet, toiletType),
+          title: `Klik untuk ${cat ? 'edit' : 'isi'} aset Toilet ${toiletType} (${outlet.name})`,
+        }
+      : {};
 
     return (
-      <div
-        className={`p-3.5 rounded-2xl border space-y-2.5 ${
-          isPria
-            ? 'bg-blue-50/45 border-blue-200/80'
-            : 'bg-rose-50/45 border-rose-200/80'
-        }`}
-      >
-        {/* Side Header */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
+      <>
+        {/* Col 1: TOTAL */}
+        <td
+          {...cellClickProps}
+          className={`px-3 py-2.5 text-center border-b border-r border-slate-300 align-middle tabular-nums whitespace-nowrap ${
+            canEdit ? 'cursor-pointer' : ''
+          }`}
+        >
+          {!cat ? (
+            <span className="text-xs font-medium text-slate-400">-</span>
+          ) : (
             <span
-              className={`px-2.5 py-1 rounded-xl text-[11px] font-black uppercase ${
-                isPria
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'bg-rose-600 text-white shadow-2xs'
+              className={`text-xs font-extrabold ${
+                total > 0 ? 'text-slate-900' : 'text-slate-400'
               }`}
             >
-              {isPria ? '🚹 Toilet Pria' : '🚺 Toilet Wanita'}
+              {total}
             </span>
-            {isFilled ? (
-              <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold">
-                <CheckCircle2 className="w-3 h-3" />
-                <span>Terdata</span>
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-extrabold">
-                Belum Terdata
-              </span>
-            )}
-          </div>
+          )}
+        </td>
 
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => onEditSide(outlet, toiletType)}
-              className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold flex items-center space-x-1 transition cursor-pointer shadow-2xs ${
-                isFilled
-                  ? 'bg-white hover:bg-purple-50 text-purple-800 border border-purple-300'
-                  : 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-white border border-amber-600'
-              }`}
-            >
-              {isFilled ? (
-                <>
-                  <Edit3 className="w-3 h-3" />
-                  <span>Edit {toiletType}</span>
-                </>
-              ) : (
-                <>
-                  <PlusCircle className="w-3 h-3" />
-                  <span>Isi Aset {toiletType}</span>
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
-        {/* Categories */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {renderCategoryCell(
-            'Closet',
-            <Bath className="w-3.5 h-3.5 text-indigo-600" />,
-            side?.closet
-          )}
-          {renderCategoryCell(
-            'Urinoir',
-            <Droplet className="w-3.5 h-3.5 text-teal-600" />,
-            side?.urinoir
-          )}
-          {renderCategoryCell(
-            'Wastafel',
-            <Droplets className="w-3.5 h-3.5 text-sky-600" />,
-            side?.wastafel
-          )}
-        </div>
-
-        {side?.updatedAt && (
-          <div className="text-[10px] text-slate-500 font-medium flex items-center justify-between pt-0.5">
-            <span>
-              Update oleh <strong className="text-slate-700">{side.updatedBy || '-'}</strong>
+        {/* Col 2: MERK */}
+        <td
+          {...cellClickProps}
+          className={`px-3 py-2.5 text-center border-b align-middle ${
+            isGroupEnd ? 'border-r-2 border-r-slate-400' : 'border-r border-r-slate-300'
+          } border-b-slate-300 ${canEdit ? 'cursor-pointer' : ''}`}
+        >
+          {!hasItems ? (
+            <span className="text-xs font-medium text-slate-400">-</span>
+          ) : cat!.items.length === 1 ? (
+            <span className="text-[11px] font-bold text-slate-800 uppercase">
+              {cat!.items[0].brand}
             </span>
-            <span className="tabular-nums">
-              {new Date(side.updatedAt).toLocaleString('id-ID', {
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </span>
-          </div>
-        )}
-      </div>
+          ) : (
+            <div className="space-y-0.5 leading-tight">
+              {cat!.items.map((item) => (
+                <div
+                  key={item.id || `${item.brand}_${item.count}`}
+                  className="text-[11px] font-bold text-slate-800 uppercase whitespace-nowrap"
+                >
+                  {item.brand}{' '}
+                  <span className="text-slate-500 font-semibold tabular-nums">({item.count})</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </td>
+      </>
     );
   };
 
@@ -404,33 +457,28 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             <Database className="w-6 h-6 text-[#FACC15]" />
           </div>
           <div>
-            <div className="flex items-center flex-wrap gap-2">
-              <h2 className="text-lg sm:text-xl font-black uppercase tracking-tight">
-                Data Aset Toilet Outlet
-              </h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FACC15]/20 text-[#FEF08A] border border-[#FACC15]/40">
-                PRIA &amp; WANITA TERPISAH
-              </span>
-            </div>
+            <h2 className="text-lg sm:text-xl font-black uppercase tracking-tight">
+              Data Aset Toilet Outlet
+            </h2>
             <p className="text-xs text-purple-100 mt-1">
               Inventaris jumlah &amp; merk <strong>Closet</strong>, <strong>Urinoir</strong>, dan{' '}
-              <strong>Wastafel</strong> per outlet (otomatis terisi dari pendataan Show 1).
+              <strong>Wastafel</strong> per outlet &middot; Toilet Pria &amp; Wanita terpisah
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
           {!canEdit && (
-            <div className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-2xl bg-white/10 border border-white/20 text-[11px] font-bold text-amber-100">
+            <div className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-white/10 border border-white/20 text-[11px] font-bold text-amber-100">
               <Lock className="w-3.5 h-3.5 text-[#FACC15] shrink-0" />
-              <span>Mode Lihat Saja (Revisi khusus Admin / Area Manager / Manager)</span>
+              <span>Mode Lihat Saja</span>
             </div>
           )}
           <button
             type="button"
             onClick={handleExportExcel}
             disabled={exporting || filteredOutlets.length === 0}
-            className="px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-amber-300 text-slate-950 text-xs font-black uppercase tracking-wide flex items-center space-x-2 shadow-sm transition cursor-pointer disabled:opacity-50"
+            className="px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-amber-300 text-slate-950 text-xs font-black uppercase tracking-wide flex items-center space-x-2 shadow-sm transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Download className="w-4 h-4" />
             <span>{exporting ? 'Mengunduh...' : 'Export Excel'}</span>
@@ -448,8 +496,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             {stats.completeOutlets}{' '}
             <span className="text-xs font-bold text-slate-400">/ {stats.totalOutlets}</span>
           </div>
-          <p className="text-[11px] font-semibold text-slate-600 mt-1">
-            Pria: <strong>{stats.priaFilledCount}</strong> &bull; Wanita:{' '}
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Pria: <strong>{stats.priaFilledCount}</strong> &middot; Wanita:{' '}
             <strong>{stats.wanitaFilledCount}</strong>
           </p>
         </div>
@@ -464,8 +512,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
             {stats.closetTotal.toLocaleString('id-ID')}
           </div>
-          <p className="text-[11px] font-semibold text-slate-600 mt-1">
-            Pria: <strong>{stats.closetPria}</strong> &bull; Wanita:{' '}
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Pria: <strong>{stats.closetPria}</strong> &middot; Wanita:{' '}
             <strong>{stats.closetWanita}</strong>
           </p>
         </div>
@@ -480,8 +528,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
             {stats.urinoirTotal.toLocaleString('id-ID')}
           </div>
-          <p className="text-[11px] font-semibold text-slate-600 mt-1">
-            Pria: <strong>{stats.urinoirPria}</strong> &bull; Wanita:{' '}
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Pria: <strong>{stats.urinoirPria}</strong> &middot; Wanita:{' '}
             <strong>{stats.urinoirWanita}</strong>
           </p>
         </div>
@@ -496,8 +544,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
             {stats.wastafelTotal.toLocaleString('id-ID')}
           </div>
-          <p className="text-[11px] font-semibold text-slate-600 mt-1">
-            Pria: <strong>{stats.wastafelPria}</strong> &bull; Wanita:{' '}
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Pria: <strong>{stats.wastafelPria}</strong> &middot; Wanita:{' '}
             <strong>{stats.wastafelWanita}</strong>
           </p>
         </div>
@@ -558,10 +606,11 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <option value={20}>20 / hal</option>
           <option value={50}>50 / hal</option>
           <option value={100}>100 / hal</option>
+          <option value={9999}>Semua ({filteredOutlets.length})</option>
         </select>
       </div>
 
-      {/* Outlet Cards List */}
+      {/* Structured Spreadsheet Table (Matches Reference Layout) */}
       {paginatedOutlets.length === 0 ? (
         <div className="p-10 rounded-3xl bg-white border border-slate-200 text-center space-y-2">
           <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
@@ -571,72 +620,268 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="space-y-3.5">
-          {paginatedOutlets.map((outlet) => {
-            const normId = resolveMigratedOutletId(outlet.id);
-            const rec = assetByOutletId.get(normId);
-            const areaName = areaNameById.get(outlet.areaId) || 'Belum Masuk Area';
-            const priaDone = StorageService.isToiletAssetSideComplete(rec?.pria);
-            const wanitaDone = StorageService.isToiletAssetSideComplete(rec?.wanita);
+        <div className="rounded-2xl bg-white border border-slate-300 shadow-2xs overflow-hidden">
+          {canEdit && (
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>
+                Klik pada sel <strong>Toilet Pria</strong>, <strong>Toilet Wanita</strong>, atau tombol{' '}
+                <strong>Edit</strong> di kolom Aksi untuk mengisi / memperbarui data aset.
+              </span>
+              <span className="font-semibold text-slate-500 tabular-nums">
+                {filteredOutlets.length} Outlet
+              </span>
+            </div>
+          )}
 
-            return (
-              <div
-                key={outlet.id}
-                className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-2xs space-y-3.5 hover:border-amber-300 transition"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-                  <div className="flex items-center flex-wrap gap-2">
-                    <span className="p-2 rounded-xl bg-amber-100 text-amber-800">
-                      <Building2 className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-                        {outlet.name}
-                      </h3>
-                      <span className="text-[11px] font-bold text-slate-500 flex items-center space-x-1">
-                        <MapPin className="w-3 h-3 text-rose-500" />
-                        <span>{areaName}</span>
-                      </span>
-                    </div>
-                  </div>
-
-                  <span
-                    className={`px-3 py-1 rounded-full text-[10px] font-black uppercase border ${
-                      priaDone && wanitaDone
-                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                        : priaDone || wanitaDone
-                        ? 'bg-amber-100 text-amber-900 border-amber-300'
-                        : 'bg-slate-100 text-slate-500 border-slate-200'
-                    }`}
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                {/* Header Row 1: OUTLET | TOILET PRIA | TOILET WANITA | AKSI */}
+                <tr className="text-[11px] font-black uppercase tracking-wider text-slate-900">
+                  <th
+                    rowSpan={3}
+                    className="md:sticky md:left-0 md:z-20 bg-slate-100 px-3.5 py-3 text-left border-b-2 border-r-2 border-slate-400 min-w-[200px] w-[200px] align-middle"
                   >
-                    {priaDone && wanitaDone
-                      ? 'Lengkap (Pria & Wanita)'
-                      : priaDone
-                      ? 'Baru Toilet Pria'
-                      : wanitaDone
-                      ? 'Baru Toilet Wanita'
-                      : 'Belum Terdata'}
-                  </span>
-                </div>
+                    OUTLET
+                  </th>
+                  <th
+                    colSpan={6}
+                    className="bg-blue-50 text-blue-950 px-3 py-2 text-center border-b border-r-2 border-slate-400"
+                  >
+                    TOILET PRIA
+                  </th>
+                  <th
+                    colSpan={4}
+                    className={`bg-rose-50 text-rose-950 px-3 py-2 text-center border-b ${
+                      canEdit ? 'border-r-2' : ''
+                    } border-slate-400`}
+                  >
+                    TOILET WANITA
+                  </th>
+                  {canEdit && (
+                    <th
+                      rowSpan={3}
+                      className="bg-slate-100 px-3 py-3 text-center border-b-2 border-slate-400 min-w-[136px] align-middle whitespace-nowrap"
+                    >
+                      AKSI
+                    </th>
+                  )}
+                </tr>
 
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-                  {renderSidePanel(outlet, 'Pria', rec?.pria)}
-                  {renderSidePanel(outlet, 'Wanita', rec?.wanita)}
-                </div>
-              </div>
-            );
-          })}
+                {/* Header Row 2: URINOIR | CLOSET | WASTAFEL (Pria) & CLOSET | WASTAFEL (Wanita) */}
+                <tr className="text-[10.5px] font-black uppercase tracking-wide text-slate-900">
+                  <th
+                    colSpan={2}
+                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    URINOIR
+                  </th>
+                  <th
+                    colSpan={2}
+                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    CLOSET
+                  </th>
+                  <th
+                    colSpan={2}
+                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r-2 border-slate-400"
+                  >
+                    WASTAFEL
+                  </th>
+                  <th
+                    colSpan={2}
+                    className="bg-rose-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    CLOSET
+                  </th>
+                  <th
+                    colSpan={2}
+                    className={`bg-rose-50/70 px-2 py-1.5 text-center border-b ${
+                      canEdit ? 'border-r-2' : ''
+                    } border-slate-400`}
+                  >
+                    WASTAFEL
+                  </th>
+                </tr>
+
+                {/* Header Row 3: TOTAL | MERK pairs */}
+                <tr className="text-[10.5px] font-black uppercase tracking-wide text-slate-800">
+                  {/* TOILET PRIA: URINOIR */}
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET PRIA: CLOSET */}
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET PRIA: WASTAFEL */}
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r-2 border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET WANITA: CLOSET */}
+                  <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET WANITA: WASTAFEL */}
+                  <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th
+                    className={`bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 ${
+                      canEdit ? 'border-r-2 border-slate-400' : 'border-b-slate-400'
+                    } whitespace-nowrap min-w-[105px]`}
+                  >
+                    MERK
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {paginatedOutlets.map((outlet, rowIndex) => {
+                  const normId = resolveMigratedOutletId(outlet.id);
+                  const rec = assetByOutletId.get(normId);
+                  const areaName = areaNameById.get(outlet.areaId) || 'Belum Masuk Area';
+                  const priaDone = StorageService.isToiletAssetSideComplete(rec?.pria);
+                  const wanitaDone = StorageService.isToiletAssetSideComplete(rec?.wanita);
+                  const rowBg = rowIndex % 2 === 0 ? 'bg-white' : 'bg-slate-50/60';
+
+                  return (
+                    <tr
+                      key={outlet.id}
+                      className={`${rowBg} hover:bg-amber-50/50 transition-colors`}
+                    >
+                      <td
+                        className={`md:sticky md:left-0 md:z-10 ${rowBg} px-3.5 py-2.5 border-b border-r-2 border-b-slate-300 border-r-slate-400 align-middle`}
+                      >
+                        <div className="text-xs font-extrabold text-slate-900 uppercase leading-tight">
+                          {outlet.name}
+                        </div>
+                        <div className="text-[10.5px] font-medium text-slate-500 mt-0.5">
+                          {areaName}
+                        </div>
+                      </td>
+
+                      {/* TOILET PRIA: URINOIR -> CLOSET -> WASTAFEL */}
+                      {renderPairCells(rec?.pria?.urinoir, outlet, 'Pria', false)}
+                      {renderPairCells(rec?.pria?.closet, outlet, 'Pria', false)}
+                      {renderPairCells(rec?.pria?.wastafel, outlet, 'Pria', true)}
+
+                      {/* TOILET WANITA: CLOSET -> WASTAFEL */}
+                      {renderPairCells(rec?.wanita?.closet, outlet, 'Wanita', false)}
+                      {renderPairCells(rec?.wanita?.wastafel, outlet, 'Wanita', canEdit)}
+
+                      {canEdit && (
+                        <td className="px-2.5 py-2 border-b border-slate-300 align-middle text-center">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onEditSide(outlet, 'Pria')}
+                              className={`inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                priaDone
+                                  ? 'bg-white hover:bg-blue-50 text-blue-800 border border-blue-300'
+                                  : 'bg-blue-600 hover:bg-blue-700 text-white border border-blue-700'
+                              }`}
+                              title={`${priaDone ? 'Edit' : 'Isi'} Toilet Pria - ${outlet.name}`}
+                            >
+                              {priaDone ? (
+                                <Edit3 className="w-3 h-3" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              <span>Pria</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => onEditSide(outlet, 'Wanita')}
+                              className={`inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                wanitaDone
+                                  ? 'bg-white hover:bg-rose-50 text-rose-800 border border-rose-300'
+                                  : 'bg-rose-600 hover:bg-rose-700 text-white border border-rose-700'
+                              }`}
+                              title={`${wanitaDone ? 'Edit' : 'Isi'} Toilet Wanita - ${outlet.name}`}
+                            >
+                              {wanitaDone ? (
+                                <Edit3 className="w-3 h-3" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              <span>Wanita</span>
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+
+              <tfoot>
+                <tr className="bg-amber-50/90 text-slate-900 font-black text-xs border-t-2 border-slate-400">
+                  <td className="md:sticky md:left-0 md:z-10 bg-amber-50 px-3.5 py-2.5 border-r-2 border-slate-400 uppercase tracking-wide">
+                    Total ({filteredOutlets.length} Outlet)
+                  </td>
+                  {/* Pria Urinoir Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.urinoirPria.toLocaleString('id-ID')}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Pria Closet Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.closetPria.toLocaleString('id-ID')}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Pria Wastafel Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.wastafelPria.toLocaleString('id-ID')}
+                  </td>
+                  <td className="px-3 py-2.5 border-r-2 border-slate-400" />
+                  {/* Wanita Closet Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.closetWanita.toLocaleString('id-ID')}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Wanita Wastafel Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.wastafelWanita.toLocaleString('id-ID')}
+                  </td>
+                  <td
+                    className={`px-3 py-2.5 ${
+                      canEdit ? 'border-r-2 border-slate-400' : ''
+                    }`}
+                  />
+                  {canEdit && <td className="px-2.5 py-2.5" />}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         </div>
       )}
 
       {/* Pagination Footer */}
       {filteredOutlets.length > 0 && (
         <div className="p-4 rounded-2xl bg-white border border-slate-200/90 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500 font-medium">
+          <div className="text-xs text-slate-500 font-medium tabular-nums">
             Menampilkan{' '}
             <strong className="text-slate-800">{startIdx + 1}</strong> sampai{' '}
             <strong className="text-slate-800">
-              {Math.min(startIdx + pageSize, filteredOutlets.length)}
+              {Math.min(startIdx + effectivePageSize, filteredOutlets.length)}
             </strong>{' '}
             dari <strong className="text-slate-800">{filteredOutlets.length}</strong> Outlet
           </div>
