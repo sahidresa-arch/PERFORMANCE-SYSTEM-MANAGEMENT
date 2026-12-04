@@ -38,6 +38,7 @@ const MERGE_BY_ID_ROWS = new Set([
   '__SYSTEM_SYNC_MAINTENANCE__',
   '__SYSTEM_SYNC_DAILY_QUOTES__',
   '__SYSTEM_SYNC_IOT_MONITORING__',
+  '__SYSTEM_SYNC_TOILET_ASSETS__',
 ]);
 
 const MERGE_BY_OUTLET_DATE_ROWS = new Set([
@@ -137,6 +138,26 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
       const key = getCanonicalKey(item);
       if (key) {
         const prev = mergedMap.get(key);
+        if (rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' && prev) {
+          const nextPria =
+            item.pria && (!prev.pria || isNewerOrEqualIso(item.pria.updatedAt, prev.pria.updatedAt))
+              ? item.pria
+              : prev.pria;
+          const nextWanita =
+            item.wanita && (!prev.wanita || isNewerOrEqualIso(item.wanita.updatedAt, prev.wanita.updatedAt))
+              ? item.wanita
+              : prev.wanita;
+          const useIncomingMeta = isNewerOrEqualIso(item.updatedAt, prev.updatedAt);
+          mergedMap.set(key, {
+            id: key,
+            outletId: item.outletId || prev.outletId || key,
+            pria: nextPria,
+            wanita: nextWanita,
+            updatedAt: useIncomingMeta ? item.updatedAt : prev.updatedAt,
+            updatedBy: useIncomingMeta ? item.updatedBy || prev.updatedBy : prev.updatedBy || item.updatedBy,
+          });
+          continue;
+        }
         const incomingTs =
           rowId === '__SYSTEM_SYNC_EMPLOYEES__'
             ? item.updatedAt

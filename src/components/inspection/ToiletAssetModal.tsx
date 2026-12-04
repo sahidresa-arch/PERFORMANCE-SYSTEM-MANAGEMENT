@@ -22,6 +22,8 @@ interface ToiletAssetModalProps {
   mode: 'prompt' | 'edit';
   outletName: string;
   toiletType: 'Pria' | 'Wanita';
+  showNumber?: number;
+  hasPendingInspection?: boolean;
   initialData?: ToiletAssetSideData;
   onClose: () => void;
   onSave: (data: ToiletAssetSideData) => void;
@@ -117,6 +119,8 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   mode,
   outletName,
   toiletType,
+  showNumber = 1,
+  hasPendingInspection = false,
   initialData,
   onClose,
   onSave,
@@ -311,7 +315,9 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
               <div className="flex items-center flex-wrap gap-2">
                 <h3 className="text-base sm:text-lg font-black uppercase tracking-tight">
                   {mode === 'prompt'
-                    ? 'Pendataan Wajib Aset Toilet (Show 1)'
+                    ? hasPendingInspection
+                      ? `Pendataan Wajib Aset Toilet (Show ${showNumber})`
+                      : 'Pendataan Wajib Aset Toilet'
                     : 'Revisi Data Aset Toilet'}
                 </h3>
                 <span
@@ -344,7 +350,9 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
           {mode === 'prompt' ? (
             <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
               <p className="font-extrabold text-amber-900 uppercase text-[11px] mb-0.5">
-                Cukup Diisi 1 Kali Sebelum Submit Show 1
+                {hasPendingInspection
+                  ? `Cukup Diisi 1 Kali Sebelum Kirim Show ${showNumber}`
+                  : 'Cukup Diisi 1 Kali Saja Untuk Outlet Ini'}
               </p>
               <p className="font-medium">
                 Jawab 3 pertanyaan aset sanitasi untuk{' '}
@@ -537,7 +545,9 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
               <CheckCircle2 className="w-4 h-4 text-[#FACC15]" />
               <span>
                 {mode === 'prompt'
-                  ? 'Simpan Data Aset & Kirim Show 1'
+                  ? hasPendingInspection
+                    ? `Simpan Data Aset & Kirim Show ${showNumber}`
+                    : 'Simpan Data Aset Toilet'
                   : 'Simpan Perubahan Data Aset'}
               </span>
             </button>

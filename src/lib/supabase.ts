@@ -264,11 +264,31 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
         }
         return `idx_${idx}`;
       };
+      const isToiletAssetsRow = String(newer.id || '') === '__SYSTEM_SYNC_TOILET_ASSETS__';
       const putItem = (it: any, idx: number) => {
         const k = getKey(it, idx);
         const prev = itemMap.get(k);
         if (!prev) {
           itemMap.set(k, it);
+        } else if (isToiletAssetsRow) {
+          const nextPria =
+            it.pria && (!prev.pria || (it.pria.updatedAt || '') >= (prev.pria.updatedAt || ''))
+              ? it.pria
+              : prev.pria;
+          const nextWanita =
+            it.wanita && (!prev.wanita || (it.wanita.updatedAt || '') >= (prev.wanita.updatedAt || ''))
+              ? it.wanita
+              : prev.wanita;
+          const itLatest = it.updatedAt || '';
+          const prevLatest = prev.updatedAt || '';
+          itemMap.set(k, {
+            id: k,
+            outletId: it.outletId || prev.outletId || k,
+            pria: nextPria,
+            wanita: nextWanita,
+            updatedAt: itLatest >= prevLatest ? itLatest : prevLatest,
+            updatedBy: itLatest >= prevLatest ? it.updatedBy || prev.updatedBy : prev.updatedBy || it.updatedBy,
+          });
         } else {
           const pTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
           const nTs = it.updatedAt ? new Date(it.updatedAt).getTime() : 0;

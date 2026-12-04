@@ -302,12 +302,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [toiletAssets, setToiletAssets] = useState<ToiletAssetRecord[]>(() =>
     StorageService.getToiletAssets()
   );
+  const [hasSyncedRemoteAssets, setHasSyncedRemoteAssets] = useState(false);
+  const promptedAssetKeysRef = React.useRef<Set<string>>(new Set());
   const [assetModalState, setAssetModalState] = useState<{
     isOpen: boolean;
     mode: 'prompt' | 'edit';
     outletId: string;
     outletName: string;
     toiletType: 'Pria' | 'Wanita';
+    showNumber?: number;
     initialData?: ToiletAssetSideData;
     pendingRecord?: ToiletInspectionRecord;
   } | null>(null);
@@ -500,10 +503,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           refreshPendingSyncCount();
         } finally {
           setIsSyncingLive(false);
+          setHasSyncedRemoteAssets(true);
         }
       })
       .catch(() => {
         setIsSyncingLive(false);
+        setHasSyncedRemoteAssets(true);
       });
 
     const runLiveInspectionSync = () => {
@@ -568,6 +573,63 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
   }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, refreshPendingSyncCount]);
+
+  // Munculkan kembali pertanyaan Data Aset Toilet secara otomatis bagi outlet/sisi toilet (Pria/Wanita)
+  // yang BELUM mengisi data asset hingga hari ini (tidak akan muncul bagi yang sudah mengisi).
+  useEffect(() => {
+    if (
+      !hasSyncedRemoteAssets ||
+      viewMode !== 'form' ||
+      !isManagerOrCleaner ||
+      !formOutletId ||
+      selectedDate < ASSET_PROMPT_EFFECTIVE_DATE ||
+      assetModalState?.isOpen ||
+      isSavingInspection
+    ) {
+      return;
+    }
+
+    const normOutlet = resolveMigratedOutletId(formOutletId);
+    const activeSideFilled = StorageService.isToiletAssetFilled(normOutlet, formToiletType);
+    const oppositeType: 'Pria' | 'Wanita' = formToiletType === 'Pria' ? 'Wanita' : 'Pria';
+    const oppositeSideFilled = StorageService.isToiletAssetFilled(normOutlet, oppositeType);
+
+    const targetMissingType: 'Pria' | 'Wanita' | null = !activeSideFilled
+      ? formToiletType
+      : !oppositeSideFilled
+      ? oppositeType
+      : null;
+
+    if (!targetMissingType) return;
+
+    const promptKey = `${normOutlet}|${targetMissingType}`;
+    if (promptedAssetKeysRef.current.has(promptKey)) return;
+
+    promptedAssetKeysRef.current.add(promptKey);
+    const existingAsset = StorageService.getToiletAssetByOutlet(normOutlet);
+    setAssetModalState({
+      isOpen: true,
+      mode: 'prompt',
+      outletId: normOutlet,
+      outletName: selectedOutlet.name,
+      toiletType: targetMissingType,
+      showNumber: formShowNumber,
+      initialData:
+        targetMissingType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
+    });
+  }, [
+    hasSyncedRemoteAssets,
+    viewMode,
+    isManagerOrCleaner,
+    formOutletId,
+    formToiletType,
+    selectedDate,
+    toiletAssets,
+    assetModalState?.isOpen,
+    isSavingInspection,
+    selectedOutlet.name,
+    formShowNumber,
+  ]);
 
   // Guard Check: Check if an inspection already exists for this exact combination
   const existingRecord = getShowRecord(formShowNumber, formOutletId, formToiletType);
@@ -771,6 +833,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     }
 
     if (cloudOk) {
+      setErrorMessage('');
       setStatusMessage(
         !allCompletedNow
           ? `Laporan Show ${currentShow} (${targetToiletType}) Berhasil Disimpan & Terkirim ke Server Pusat (${savedRecord.time})${noteSuffix}! Otomatis lanjut ke Show ${nextIncomplete}.`
@@ -835,9 +898,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }),
     };
 
-    // 3. Wajib Pendataan Data Aset Toilet (1x saja per Outlet & Tipe Toilet Pria/Wanita) mulai 4 Desember 2026 sebelum submit Show 1
+    // 3. Wajib Pendataan Data Aset Toilet (1x saja per Outlet & Tipe Toilet Pria/Wanita) bagi yang BELUM mengisi (berlaku untuk Show 1 s/d 5)
     if (
-      Number(formShowNumber) === 1 &&
       selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE &&
       !StorageService.isToiletAssetFilled(formOutletId, formToiletType)
     ) {
@@ -848,6 +910,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         outletId: formOutletId,
         outletName: selectedOutlet.name,
         toiletType: formToiletType,
+        showNumber: formShowNumber,
         initialData:
           formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
         pendingRecord: record,
@@ -1716,8 +1779,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </div>
               </div>
 
-              {/* Mandatory Show 1 Toilet Asset Notice Banner (Effective 2026-12-04) */}
-              {Number(formShowNumber) === 1 && selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE && (() => {
+              {/* Mandatory Toilet Asset Notice Banner across all Shows if unfilled (Effective 2026-12-04) */}
+              {selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE && (() => {
                 const normOutlet = resolveMigratedOutletId(formOutletId);
                 const assetFilled = toiletAssets.some((rec) => {
                   if (resolveMigratedOutletId(rec.outletId) !== normOutlet) return false;
@@ -1730,18 +1793,39 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
                       Data Aset <strong>Toilet {formToiletType}</strong> untuk outlet ini sudah
-                      tercatat. Anda dapat langsung mengirim Show 1 tanpa perlu mengisi ulang.
+                      tercatat. Anda dapat langsung mengirim Show {formShowNumber} tanpa perlu mengisi ulang.
                     </span>
                   </div>
                 ) : (
-                  <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-semibold flex items-start space-x-2.5">
-                    <Database className="w-4 h-4 text-purple-700 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Pendataan 1x Sebelum Submit Show 1:</strong> Setelah klik tombol
-                      simpan Show 1, Anda akan diminta mengisi jumlah &amp; merk{' '}
-                      <strong>Closet, Urinoir, dan Wastafel</strong> untuk{' '}
-                      <strong>Toilet {formToiletType}</strong> outlet ini (cukup diisi 1 kali saja).
-                    </span>
+                  <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start space-x-2.5">
+                      <Database className="w-4 h-4 text-purple-700 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Pendataan Wajib 1x (Data Aset Toilet {formToiletType}):</strong>{' '}
+                        Outlet ini belum mengisi jumlah &amp; merk{' '}
+                        <strong>Closet, Urinoir, dan Wastafel</strong> untuk{' '}
+                        <strong>Toilet {formToiletType}</strong>. Silakan lengkapi sekarang atau sebelum mengirim Show {formShowNumber}.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existingAsset = StorageService.getToiletAssetByOutlet(normOutlet);
+                        setAssetModalState({
+                          isOpen: true,
+                          mode: 'prompt',
+                          outletId: normOutlet,
+                          outletName: selectedOutlet.name,
+                          toiletType: formToiletType,
+                          showNumber: formShowNumber,
+                          initialData:
+                            formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
+                        });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 shadow-xs transition cursor-pointer"
+                    >
+                      Isi Data Aset Sekarang
+                    </button>
                   </div>
                 );
               })()}
@@ -2697,6 +2781,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           mode={assetModalState.mode}
           outletName={assetModalState.outletName}
           toiletType={assetModalState.toiletType}
+          showNumber={assetModalState.showNumber ?? formShowNumber}
+          hasPendingInspection={Boolean(assetModalState.pendingRecord)}
           initialData={assetModalState.initialData}
           onClose={() => setAssetModalState(null)}
           onSave={handleSaveToiletAssetFromModal}
