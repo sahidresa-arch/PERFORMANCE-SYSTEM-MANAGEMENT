@@ -1888,12 +1888,12 @@ export async function syncInspectionToSupabaseDetailed(
     );
     const saved = workerSynced || cloudSynced || !perDateUpsertRes?.error;
 
-    if (cloudSynced) {
+    if (cloudSynced || workerSynced) {
       StorageService.clearInspectionPendingSync(
         lightweightDeltaPayload.map((item) => item.id)
       );
     } else if (!billingRestricted) {
-      // Jadwalkan auto-retry cepat di background hanya bila masalah jaringan sementara (bukan limit kuota 402)
+      // Jadwalkan auto-retry cepat di background hanya bila benar-benar gagal ke Worker & Cloud saat offline
       setTimeout(() => {
         flushPendingInspectionSyncs().catch(() => {});
       }, 2500);
@@ -2107,10 +2107,10 @@ export async function flushPendingInspectionSyncs(): Promise<{
       const billingRestricted = Boolean(
         perDateRes?.billingRestricted || isSupabaseBillingRestricted()
       );
-      if (cloudSynced) {
+      if (cloudSynced || workerSynced) {
         StorageService.clearInspectionPendingSync(coveredIds);
 
-        // Non-blocking update ke _DELTA__ setelah row atomik berhasil masuk ke Supabase
+        // Non-blocking update ke _DELTA__ setelah row atomik berhasil masuk ke Server
         recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
         Promise.resolve(
           client.from('cinema_sales').upsert(
@@ -2130,7 +2130,7 @@ export async function flushPendingInspectionSyncs(): Promise<{
         return {
           flushed: coveredIds.length,
           remaining: StorageService.getPendingInspectionSyncIds().length,
-          cloudSynced: true,
+          cloudSynced,
           workerSynced,
           billingRestricted,
         };
@@ -2230,7 +2230,8 @@ export async function pushLocalInspectionsForOutletDate(
       .upsert(perDateOutletRows, { onConflict: 'id' });
 
     const perDateCloudSynced = Boolean(perDateRes?.cloudSynced);
-    if (perDateCloudSynced) {
+    const perDateWorkerSynced = Boolean(perDateRes?.workerSynced);
+    if (perDateCloudSynced || perDateWorkerSynced) {
       StorageService.clearInspectionPendingSync(payload.map((item) => item.id));
     }
 
@@ -2264,7 +2265,7 @@ export async function pushLocalInspectionsForOutletDate(
       ),
     ]).catch(() => {});
 
-    return perDateCloudSynced;
+    return perDateCloudSynced || perDateWorkerSynced;
   } catch (e) {
     console.warn('Force-push local inspections error:', e);
     return false;

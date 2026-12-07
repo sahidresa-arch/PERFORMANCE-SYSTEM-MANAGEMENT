@@ -120,6 +120,7 @@ export interface ToiletAssetBrandEntry {
   id: string;
   brand: string;
   count: number;
+  variant?: string; // e.g., 'JET WASHER' | 'ECO WASHER' for bidet
 }
 
 export interface ToiletAssetCategoryData {
@@ -132,6 +133,8 @@ export interface ToiletAssetSideData {
   closet: ToiletAssetCategoryData;
   urinoir: ToiletAssetCategoryData;
   wastafel: ToiletAssetCategoryData;
+  kran?: ToiletAssetCategoryData;
+  bidet?: ToiletAssetCategoryData;
   updatedAt?: string;
   updatedBy?: string;
 }

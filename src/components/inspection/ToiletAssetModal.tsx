@@ -15,6 +15,8 @@ import {
   CheckCircle2,
   Sparkles,
   Building2,
+  Wrench,
+  AlertCircle,
 } from 'lucide-react';
 
 interface ToiletAssetModalProps {
@@ -35,8 +37,14 @@ const COMMON_SANITARY_BRANDS = [
   'Kohler',
   'INA',
   'Oulu',
+  'Onda',
   'Wasser',
   'Grohe',
+  'San-Ei',
+  'Fiorentino',
+  'Soligen',
+  'Vone',
+  'Aer',
   'Tidal',
   'Icepol',
   'Roca',
@@ -46,10 +54,16 @@ const COMMON_SANITARY_BRANDS = [
   'Zehn',
 ];
 
+const BIDET_TYPE_OPTIONS = [
+  { value: 'JET WASHER', label: 'Jet Washer (Semprotan Selang)' },
+  { value: 'ECO WASHER', label: 'Eco Washer (Bidet Duduk / Mekanik)' },
+];
+
 const createEmptyRow = (): ToiletAssetBrandEntry => ({
   id: `brand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
   brand: '',
   count: 0,
+  variant: '',
 });
 
 const normalizeCategoryState = (cat?: ToiletAssetCategoryData): ToiletAssetCategoryData => {
@@ -74,17 +88,19 @@ const normalizeCategoryState = (cat?: ToiletAssetCategoryData): ToiletAssetCateg
       id: it.id || `row_${idx}_${Date.now()}`,
       brand: it.brand || '',
       count: Number(it.count) || 0,
+      variant: it.variant ? String(it.variant).toUpperCase() : '',
     })),
   };
 };
 
-type CategoryKey = 'closet' | 'urinoir' | 'wastafel';
+type CategoryKey = 'closet' | 'urinoir' | 'wastafel' | 'kran' | 'bidet';
 
 const CATEGORY_META: Array<{
   key: CategoryKey;
   number: string;
   label: string;
   question: string;
+  noticeText?: string;
   icon: React.ReactNode;
   accentClass: string;
 }> = [
@@ -112,7 +128,42 @@ const CATEGORY_META: Array<{
     icon: <Droplets className="w-4 h-4 text-sky-600" />,
     accentClass: 'border-sky-200 bg-sky-50/40',
   },
+  {
+    key: 'kran',
+    number: '4',
+    label: 'Kran',
+    question: 'Berapa jumlah Kran Air dan apa merk-nya?',
+    noticeText:
+      'Pertanyaan Wajib Aset Kran (Toilet Pria & Wanita): Hitung seluruh unit kran air yang terpasang (kran wastafel, kran tembok/wudhu/jet shower) beserta merk-nya.',
+    icon: <Wrench className="w-4 h-4 text-amber-600" />,
+    accentClass: 'border-amber-300 bg-amber-50/50',
+  },
+  {
+    key: 'bidet',
+    number: '5',
+    label: 'Bidet Closet',
+    question: 'Apa jenis Bidet di Closet? (Jet Washer / Eco Washer)',
+    noticeText:
+      'Pertanyaan Wajib Bidet Closet (Toilet Pria & Wanita): Cukup pilih jenis bidet yang terpasang pada closet (Jet Washer atau Eco Washer). Jika terdapat keduanya, centang "Lebih dari 1 jenis".',
+    icon: <Sparkles className="w-4 h-4 text-emerald-600" />,
+    accentClass: 'border-emerald-300 bg-emerald-50/50',
+  },
 ];
+
+const isSavedCategoryComplete = (
+  cat?: ToiletAssetCategoryData,
+  isBidet = false
+): boolean => {
+  if (!cat) return false;
+  if (cat.none) return true;
+  if (!Array.isArray(cat.items) || cat.items.length === 0) return false;
+  if (isBidet) {
+    return cat.items.every((item) => Boolean(item && String(item.variant || '').trim()));
+  }
+  return cat.items.every(
+    (item) => Boolean(item && String(item.brand || '').trim() && Number(item.count) > 0)
+  );
+};
 
 export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   isOpen,
@@ -134,6 +185,12 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   const [wastafel, setWastafel] = useState<ToiletAssetCategoryData>(() =>
     normalizeCategoryState(initialData?.wastafel)
   );
+  const [kran, setKran] = useState<ToiletAssetCategoryData>(() =>
+    normalizeCategoryState(initialData?.kran)
+  );
+  const [bidet, setBidet] = useState<ToiletAssetCategoryData>(() =>
+    normalizeCategoryState(initialData?.bidet)
+  );
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
@@ -141,6 +198,8 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
       setCloset(normalizeCategoryState(initialData?.closet));
       setUrinoir(normalizeCategoryState(initialData?.urinoir));
       setWastafel(normalizeCategoryState(initialData?.wastafel));
+      setKran(normalizeCategoryState(initialData?.kran));
+      setBidet(normalizeCategoryState(initialData?.bidet));
       setErrorMsg('');
     }
   }, [isOpen, initialData, outletName, toiletType]);
@@ -150,7 +209,9 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   const getCatState = (key: CategoryKey): ToiletAssetCategoryData => {
     if (key === 'closet') return closet;
     if (key === 'urinoir') return urinoir;
-    return wastafel;
+    if (key === 'wastafel') return wastafel;
+    if (key === 'kran') return kran;
+    return bidet;
   };
 
   const setCatState = (
@@ -159,8 +220,19 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   ) => {
     if (key === 'closet') setCloset(updater);
     else if (key === 'urinoir') setUrinoir(updater);
-    else setWastafel(updater);
+    else if (key === 'wastafel') setWastafel(updater);
+    else if (key === 'kran') setKran(updater);
+    else setBidet(updater);
   };
+
+  const alreadyFilledCategories = CATEGORY_META.filter((catMeta) =>
+    isSavedCategoryComplete(initialData?.[catMeta.key], catMeta.key === 'bidet')
+  );
+  const missingCategories = CATEGORY_META.filter(
+    (catMeta) => !isSavedCategoryComplete(initialData?.[catMeta.key], catMeta.key === 'bidet')
+  );
+  const visibleCategories =
+    mode === 'prompt' && missingCategories.length > 0 ? missingCategories : CATEGORY_META;
 
   const handleToggleNone = (key: CategoryKey) => {
     setCatState(key, (prev) => {
@@ -217,7 +289,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   const handleUpdateRow = (
     key: CategoryKey,
     rowId: string,
-    field: 'brand' | 'count',
+    field: 'brand' | 'count' | 'variant',
     value: string
   ) => {
     setCatState(key, (prev) => ({
@@ -228,6 +300,9 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
         if (field === 'brand') {
           return { ...item, brand: value };
         }
+        if (field === 'variant') {
+          return { ...item, variant: value };
+        }
         const parsed = parseInt(value.replace(/\D/g, ''), 10);
         return { ...item, count: Number.isNaN(parsed) ? 0 : Math.max(0, parsed) };
       }),
@@ -235,9 +310,41 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
     setErrorMsg('');
   };
 
-  const validateCategory = (label: string, cat: ToiletAssetCategoryData): string | null => {
+  const validateCategory = (
+    key: CategoryKey,
+    label: string,
+    cat: ToiletAssetCategoryData
+  ): string | null => {
     if (cat.none) return null;
+    const isBidet = key === 'bidet';
     const rows = cat.items || [];
+
+    if (isBidet) {
+      if (cat.hasMultipleBrands) {
+        if (rows.length < 2) {
+          return `Pada pertanyaan ${label} ("Lebih dari 1 jenis"), wajib memilih minimal 2 jenis bidet.`;
+        }
+        const picked = new Set<string>();
+        for (let i = 0; i < rows.length; i++) {
+          const v = String(rows[i].variant || '').trim().toUpperCase();
+          if (!v) {
+            return `Jenis Bidet (Jet Washer / Eco Washer) pada ${label} baris ke-${i + 1} belum dipilih.`;
+          }
+          if (picked.has(v)) {
+            return `Jenis Bidet "${v}" sudah dipilih pada baris lain. Pilih jenis yang berbeda atau matikan "Lebih dari 1 jenis".`;
+          }
+          picked.add(v);
+        }
+        return null;
+      }
+
+      const first = rows[0];
+      if (!first || !String(first.variant || '').trim()) {
+        return `Mohon pilih jenis ${label} (Jet Washer atau Eco Washer) — atau centang "Tidak ada (0)" jika tidak tersedia.`;
+      }
+      return null;
+    }
+
     if (cat.hasMultipleBrands) {
       if (rows.length < 2) {
         return `Pada pertanyaan ${label} ("Lebih dari 1 merk"), wajib mengisi minimal 2 merk berbeda beserta jumlahnya.`;
@@ -255,10 +362,10 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
 
     const first = rows[0];
     if (!first || !first.brand.trim()) {
-      return `Mohon isi merk ${label} (atau pilih "Tidak ada (0 unit)" jika tidak tersedia).`;
+      return `Mohon isi merk ${label} (atau pilih "Tidak ada (0)" jika tidak tersedia).`;
     }
     if (!first.count || first.count <= 0) {
-      return `Mohon isi jumlah unit ${label} minimal 1 (atau pilih "Tidak ada (0 unit)").`;
+      return `Mohon isi jumlah unit ${label} minimal 1 (atau pilih "Tidak ada (0)").`;
     }
     return null;
   };
@@ -266,20 +373,47 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const errs = [
-      validateCategory('1. Closet', closet),
-      validateCategory('2. Urinoir', urinoir),
-      validateCategory('3. Wastafel', wastafel),
-    ].filter(Boolean) as string[];
+    const errs = visibleCategories
+      .map((catMeta) =>
+        validateCategory(
+          catMeta.key,
+          `${catMeta.number}. ${catMeta.label}`,
+          getCatState(catMeta.key)
+        )
+      )
+      .filter(Boolean) as string[];
 
     if (errs.length > 0) {
       setErrorMsg(errs[0]);
       return;
     }
 
-    const prepareCategory = (cat: ToiletAssetCategoryData): ToiletAssetCategoryData => {
+    const prepareCategory = (
+      key: CategoryKey,
+      cat: ToiletAssetCategoryData
+    ): ToiletAssetCategoryData => {
       if (cat.none) {
         return { hasMultipleBrands: false, none: true, items: [] };
+      }
+      if (key === 'bidet') {
+        const seen = new Set<string>();
+        const cleanBidet = cat.items
+          .map((it) => ({
+            id: it.id,
+            brand: '',
+            count: 0,
+            variant: String(it.variant || '').trim().toUpperCase(),
+          }))
+          .filter((it) => {
+            if (!it.variant || seen.has(it.variant)) return false;
+            seen.add(it.variant);
+            return true;
+          });
+        return {
+          hasMultipleBrands: Boolean(cat.hasMultipleBrands || cleanBidet.length > 1),
+          none: cleanBidet.length === 0,
+          items: cleanBidet,
+        };
       }
       const cleanItems = cat.items
         .map((it) => ({
@@ -295,12 +429,31 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
       };
     };
 
+    const resolveSavedCategory = (key: CategoryKey): ToiletAssetCategoryData => {
+      const existingSaved = initialData?.[key];
+      if (
+        mode === 'prompt' &&
+        existingSaved &&
+        isSavedCategoryComplete(existingSaved, key === 'bidet')
+      ) {
+        return prepareCategory(key, normalizeCategoryState(existingSaved));
+      }
+      return prepareCategory(key, getCatState(key));
+    };
+
     onSave({
-      closet: prepareCategory(closet),
-      urinoir: prepareCategory(urinoir),
-      wastafel: prepareCategory(wastafel),
+      closet: resolveSavedCategory('closet'),
+      urinoir: resolveSavedCategory('urinoir'),
+      wastafel: resolveSavedCategory('wastafel'),
+      kran: resolveSavedCategory('kran'),
+      bidet: resolveSavedCategory('bidet'),
     });
   };
+
+  const isPartialPrompt =
+    mode === 'prompt' && alreadyFilledCategories.length > 0 && missingCategories.length > 0;
+  const missingNamesText = visibleCategories.map((c) => `${c.number}. ${c.label}`).join(', ');
+  const filledNamesText = alreadyFilledCategories.map((c) => c.label).join(', ');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/65 backdrop-blur-xs overflow-y-auto">
@@ -348,24 +501,49 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
 
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 max-h-[82vh] overflow-y-auto">
           {mode === 'prompt' ? (
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
-              <p className="font-extrabold text-amber-900 uppercase text-[11px] mb-0.5">
-                {hasPendingInspection
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed space-y-1.5">
+              <p className="font-extrabold text-amber-900 uppercase text-[11px]">
+                {isPartialPrompt
+                  ? `Cukup Lengkapi Data Yang Belum Diisi (${visibleCategories.length} Pertanyaan)`
+                  : hasPendingInspection
                   ? `Cukup Diisi 1 Kali Sebelum Kirim Show ${showNumber}`
-                  : 'Cukup Diisi 1 Kali Saja Untuk Outlet Ini'}
+                  : 'Wajib Diisi Untuk Outlet Ini (Jika Belum, Form Ceklis Tidak Bisa Disubmit)'}
               </p>
               <p className="font-medium">
-                Jawab 3 pertanyaan aset sanitasi untuk{' '}
-                <strong>Toilet {toiletType}</strong> di outlet ini. Data akan tersimpan ke menu{' '}
-                <strong>Data Aset Toilet</strong> dan tidak akan ditanyakan ulang pada hari
-                berikutnya.
+                {isPartialPrompt ? (
+                  <>
+                    Data sebelumnya untuk <strong>Toilet {toiletType}</strong> ({filledNamesText})
+                    sudah tersimpan dan <strong>tidak diulang lagi</strong>. Mohon lengkapi hanya{' '}
+                    <strong>{missingNamesText}</strong> lalu simpan untuk melanjutkan ceklis.
+                  </>
+                ) : (
+                  <>
+                    Jawab 5 pertanyaan aset sanitasi (<strong>Closet</strong>,{' '}
+                    <strong>Urinoir</strong>, <strong>Wastafel</strong>, <strong>Kran</strong>, dan{' '}
+                    <strong>Jenis Bidet Closet</strong>) untuk <strong>Toilet {toiletType}</strong> di
+                    outlet ini. Data akan tersimpan ke menu <strong>Data Aset Toilet</strong>.
+                  </>
+                )}
               </p>
+              {isPartialPrompt && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {alreadyFilledCategories.map((c) => (
+                    <span
+                      key={c.key}
+                      className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-bold"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                      <span>{c.label} (Sudah Terisi)</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-medium">
-              Perbarui rincian jumlah dan merk <strong>Closet</strong>, <strong>Urinoir</strong>,
-              dan <strong>Wastafel</strong> untuk <strong>Toilet {toiletType}</strong> pada outlet{' '}
-              <strong>{outletName}</strong>.
+              Perbarui data <strong>Closet</strong>, <strong>Urinoir</strong>,{' '}
+              <strong>Wastafel</strong>, <strong>Kran</strong>, dan <strong>Jenis Bidet Closet</strong>{' '}
+              untuk <strong>Toilet {toiletType}</strong> pada outlet <strong>{outletName}</strong>.
             </div>
           )}
 
@@ -383,11 +561,21 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
           </datalist>
 
           <div className="space-y-4">
-            {CATEGORY_META.map((catMeta) => {
+            {visibleCategories.map((catMeta) => {
               const state = getCatState(catMeta.key);
+              const isBidet = catMeta.key === 'bidet';
+              const isNewMissing =
+                (catMeta.key === 'kran' && !initialData?.kran) ||
+                (catMeta.key === 'bidet' && !initialData?.bidet);
               const totalUnits = state.none
                 ? 0
                 : state.items.reduce((acc, it) => acc + (Number(it.count) || 0), 0);
+              const bidetVariantsSummary = isBidet
+                ? state.items
+                    .map((it) => String(it.variant || '').trim())
+                    .filter(Boolean)
+                    .join(', ')
+                : '';
               const visibleRows = state.hasMultipleBrands
                 ? state.items
                 : [state.items[0] || createEmptyRow()];
@@ -404,15 +592,28 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                         {catMeta.icon}
                       </span>
                       <div>
-                        <div className="flex items-center space-x-2">
+                        <div className="flex items-center flex-wrap gap-1.5">
                           <span className="text-[11px] font-black uppercase text-slate-900">
                             {catMeta.number}. {catMeta.label}
                           </span>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white border border-slate-200 text-slate-700 tabular-nums">
                             {state.none
-                              ? '0 unit (Tidak ada)'
+                              ? isBidet
+                                ? 'Tidak ada bidet'
+                                : '0 unit (Tidak ada)'
+                              : isBidet
+                              ? bidetVariantsSummary || 'Belum dipilih'
                               : `Total: ${totalUnits} unit`}
                           </span>
+                          {isNewMissing && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase text-white ${
+                                catMeta.key === 'bidet' ? 'bg-emerald-600' : 'bg-amber-500'
+                              }`}
+                            >
+                              Baru • Wajib Diisi
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs font-semibold text-slate-700 mt-0.5">
                           {catMeta.question}
@@ -420,7 +621,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Controls: Lebih dari 1 merk & Tidak ada */}
+                    {/* Controls: Lebih dari 1 merk/jenis & Tidak ada */}
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <label className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-purple-400 text-[11px] font-bold text-slate-800 cursor-pointer select-none shadow-2xs">
                         <input
@@ -429,7 +630,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                           onChange={() => handleToggleMultiple(catMeta.key)}
                           className="rounded border-slate-300 text-purple-700 focus:ring-purple-500 cursor-pointer"
                         />
-                        <span>Lebih dari 1 merk</span>
+                        <span>{isBidet ? 'Lebih dari 1 jenis' : 'Lebih dari 1 merk'}</span>
                       </label>
 
                       <label className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-slate-400 text-[11px] font-bold text-slate-600 cursor-pointer select-none shadow-2xs">
@@ -444,11 +645,90 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Brand & Count Rows */}
+                  {/* Optional Question Notice (Kran / Bidet) */}
+                  {catMeta.noticeText && (
+                    <div
+                      className={`mb-3 px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-start space-x-2 ${
+                        catMeta.key === 'bidet'
+                          ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950'
+                          : 'bg-amber-100/80 border-amber-300 text-amber-950'
+                      }`}
+                    >
+                      <AlertCircle
+                        className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                          catMeta.key === 'bidet' ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      />
+                      <span>{catMeta.noticeText}</span>
+                    </div>
+                  )}
+
+                  {/* Rows: Jenis-only for Bidet OR Brand + Count for other categories */}
                   {state.none ? (
                     <div className="px-3.5 py-2.5 rounded-xl bg-white/80 border border-dashed border-slate-300 text-[11px] font-semibold text-slate-500">
-                      Ditandai <strong>Tidak ada {catMeta.label} (0 unit)</strong> untuk Toilet{' '}
+                      Ditandai <strong>Tidak ada {catMeta.label}</strong> untuk Toilet{' '}
                       {toiletType} outlet ini.
+                    </div>
+                  ) : isBidet ? (
+                    <div className="space-y-2">
+                      {visibleRows.map((row, idx) => (
+                        <div
+                          key={row.id}
+                          className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-xl border border-slate-200/90 shadow-2xs"
+                        >
+                          <div
+                            className={
+                              state.hasMultipleBrands && visibleRows.length > 2
+                                ? 'col-span-10 sm:col-span-11'
+                                : 'col-span-12'
+                            }
+                          >
+                            <label className="text-[10px] font-extrabold text-slate-500 uppercase block mb-1">
+                              {state.hasMultipleBrands
+                                ? `Jenis Bidet Ke-${idx + 1}`
+                                : 'Jenis Bidet Closet'}
+                            </label>
+                            <select
+                              value={row.variant || ''}
+                              onChange={(e) =>
+                                handleUpdateRow(catMeta.key, row.id, 'variant', e.target.value)
+                              }
+                              className="w-full text-xs font-bold px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 cursor-pointer"
+                            >
+                              <option value="">- Pilih Jenis Bidet (Jet Washer / Eco Washer) -</option>
+                              {BIDET_TYPE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {state.hasMultipleBrands && visibleRows.length > 2 && (
+                            <div className="col-span-2 sm:col-span-1 flex justify-end pt-4">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBrandRow(catMeta.key, row.id)}
+                                className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                title="Hapus baris ini"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+
+                      {state.hasMultipleBrands && visibleRows.length < BIDET_TYPE_OPTIONS.length && (
+                        <button
+                          type="button"
+                          onClick={() => handleAddBrandRow(catMeta.key)}
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 border border-dashed border-emerald-300 text-emerald-800 text-[11px] font-extrabold transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Tambah Jenis Lain</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -503,7 +783,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                                 type="button"
                                 onClick={() => handleRemoveBrandRow(catMeta.key, row.id)}
                                 className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                title="Hapus baris merk ini"
+                                title="Hapus baris ini"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>

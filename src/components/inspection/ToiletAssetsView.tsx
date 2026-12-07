@@ -22,6 +22,8 @@ import {
   MapPin,
   Plus,
   Search,
+  Sparkles,
+  Wrench,
 } from 'lucide-react';
 
 interface ToiletAssetsViewProps {
@@ -39,6 +41,14 @@ const getCategoryTotal = (cat?: ToiletAssetCategoryData): number => {
   return cat.items.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
 };
 
+const hasBidetVariant = (
+  cat: ToiletAssetCategoryData | undefined,
+  keyword: 'JET' | 'ECO'
+): boolean => {
+  if (!cat || cat.none || !Array.isArray(cat.items)) return false;
+  return cat.items.some((item) => String(item.variant || '').toUpperCase().includes(keyword));
+};
+
 const formatCategoryBrandsText = (cat?: ToiletAssetCategoryData): string => {
   if (!cat) return '-';
   if (cat.none || !Array.isArray(cat.items) || cat.items.length === 0) return '-';
@@ -46,14 +56,29 @@ const formatCategoryBrandsText = (cat?: ToiletAssetCategoryData): string => {
   return cat.items.map((it) => `${it.brand} (${it.count})`).join(', ');
 };
 
+const formatBidetTypesText = (cat?: ToiletAssetCategoryData): string => {
+  if (!cat) return '-';
+  if (cat.none || !Array.isArray(cat.items) || cat.items.length === 0) return '-';
+  const unique = Array.from(
+    new Set(cat.items.map((it) => String(it.variant || '').trim().toUpperCase()).filter(Boolean))
+  );
+  return unique.length > 0 ? unique.join(', ') : '-';
+};
+
 const sideMatchesSearch = (side: ToiletAssetSideData | undefined, q: string): boolean => {
   if (!side) return false;
-  const cats = [side.closet, side.urinoir, side.wastafel];
+  const cats = [side.closet, side.urinoir, side.wastafel, side.kran, side.bidet];
   return cats.some(
     (c) =>
       c &&
       Array.isArray(c.items) &&
-      c.items.some((it) => it.brand.toLowerCase().includes(q))
+      c.items.some(
+        (it) =>
+          it.brand.toLowerCase().includes(q) ||
+          String(it.variant || '')
+            .toLowerCase()
+            .includes(q)
+      )
   );
 };
 
@@ -164,6 +189,11 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
     let urinoirWanita = 0;
     let wastafelPria = 0;
     let wastafelWanita = 0;
+    let kranPria = 0;
+    let kranWanita = 0;
+    let bidetOutletCount = 0;
+    let jetWasherOutlets = 0;
+    let ecoWasherOutlets = 0;
 
     filteredOutlets.forEach((o) => {
       const rec = assetByOutletId.get(resolveMigratedOutletId(o.id));
@@ -177,12 +207,22 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         closetPria += getCategoryTotal(rec.pria.closet);
         urinoirPria += getCategoryTotal(rec.pria.urinoir);
         wastafelPria += getCategoryTotal(rec.pria.wastafel);
+        kranPria += getCategoryTotal(rec.pria.kran);
       }
       if (rec?.wanita) {
         closetWanita += getCategoryTotal(rec.wanita.closet);
         urinoirWanita += getCategoryTotal(rec.wanita.urinoir);
         wastafelWanita += getCategoryTotal(rec.wanita.wastafel);
+        kranWanita += getCategoryTotal(rec.wanita.kran);
       }
+
+      const hasJet =
+        hasBidetVariant(rec?.pria?.bidet, 'JET') || hasBidetVariant(rec?.wanita?.bidet, 'JET');
+      const hasEco =
+        hasBidetVariant(rec?.pria?.bidet, 'ECO') || hasBidetVariant(rec?.wanita?.bidet, 'ECO');
+      if (hasJet || hasEco) bidetOutletCount++;
+      if (hasJet) jetWasherOutlets++;
+      if (hasEco) ecoWasherOutlets++;
     });
 
     return {
@@ -199,6 +239,12 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
       wastafelTotal: wastafelPria + wastafelWanita,
       wastafelPria,
       wastafelWanita,
+      kranTotal: kranPria + kranWanita,
+      kranPria,
+      kranWanita,
+      bidetOutletCount,
+      jetWasherOutlets,
+      ecoWasherOutlets,
     };
   }, [filteredOutlets, assetByOutletId]);
 
@@ -208,7 +254,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
       const XLSXMod: any = await import('xlsx-js-style');
       const XLSX = XLSXMod.default || XLSXMod;
 
-      // Exact 3-row grouped header matching the revised table design
+      // Exact 3-row grouped header matching the table design (17 cols: OUTLET + 9 PRIA + 7 WANITA)
       const headerRow1 = [
         'OUTLET',
         'TOILET PRIA',
@@ -217,7 +263,13 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         '',
         '',
         '',
+        '',
+        '',
+        '',
         'TOILET WANITA',
+        '',
+        '',
+        '',
         '',
         '',
         '',
@@ -228,11 +280,17 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         '',
         'CLOSET',
         '',
+        'BIDET',
         'WASTAFEL',
+        '',
+        'KRAN',
         '',
         'CLOSET',
         '',
+        'BIDET',
         'WASTAFEL',
+        '',
+        'KRAN',
         '',
       ];
       const headerRow3 = [
@@ -241,8 +299,14 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         'MERK',
         'TOTAL',
         'MERK',
+        'JENIS',
         'TOTAL',
         'MERK',
+        'TOTAL',
+        'MERK',
+        'TOTAL',
+        'MERK',
+        'JENIS',
         'TOTAL',
         'MERK',
         'TOTAL',
@@ -253,9 +317,13 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         const rec = assetByOutletId.get(resolveMigratedOutletId(o.id));
         const pUrinoir = rec?.pria?.urinoir;
         const pCloset = rec?.pria?.closet;
+        const pBidet = rec?.pria?.bidet;
         const pWastafel = rec?.pria?.wastafel;
+        const pKran = rec?.pria?.kran;
         const wCloset = rec?.wanita?.closet;
+        const wBidet = rec?.wanita?.bidet;
         const wWastafel = rec?.wanita?.wastafel;
+        const wKran = rec?.wanita?.kran;
 
         return [
           o.name,
@@ -263,12 +331,18 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           formatCategoryBrandsText(pUrinoir),
           pCloset ? getCategoryTotal(pCloset) : '-',
           formatCategoryBrandsText(pCloset),
+          formatBidetTypesText(pBidet),
           pWastafel ? getCategoryTotal(pWastafel) : '-',
           formatCategoryBrandsText(pWastafel),
+          pKran ? getCategoryTotal(pKran) : '-',
+          formatCategoryBrandsText(pKran),
           wCloset ? getCategoryTotal(wCloset) : '-',
           formatCategoryBrandsText(wCloset),
+          formatBidetTypesText(wBidet),
           wWastafel ? getCategoryTotal(wWastafel) : '-',
           formatCategoryBrandsText(wWastafel),
+          wKran ? getCategoryTotal(wKran) : '-',
+          formatCategoryBrandsText(wKran),
         ];
       });
 
@@ -278,11 +352,17 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         '',
         stats.closetPria,
         '',
+        '',
         stats.wastafelPria,
+        '',
+        stats.kranPria,
         '',
         stats.closetWanita,
         '',
+        '',
         stats.wastafelWanita,
+        '',
+        stats.kranWanita,
         '',
       ];
 
@@ -291,13 +371,15 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
 
       ws['!merges'] = [
         { s: { r: 0, c: 0 }, e: { r: 2, c: 0 } }, // OUTLET
-        { s: { r: 0, c: 1 }, e: { r: 0, c: 6 } }, // TOILET PRIA
-        { s: { r: 0, c: 7 }, e: { r: 0, c: 10 } }, // TOILET WANITA
+        { s: { r: 0, c: 1 }, e: { r: 0, c: 9 } }, // TOILET PRIA (9 cols: c1..c9)
+        { s: { r: 0, c: 10 }, e: { r: 0, c: 16 } }, // TOILET WANITA (7 cols: c10..c16)
         { s: { r: 1, c: 1 }, e: { r: 1, c: 2 } }, // PRIA URINOIR
         { s: { r: 1, c: 3 }, e: { r: 1, c: 4 } }, // PRIA CLOSET
-        { s: { r: 1, c: 5 }, e: { r: 1, c: 6 } }, // PRIA WASTAFEL
-        { s: { r: 1, c: 7 }, e: { r: 1, c: 8 } }, // WANITA CLOSET
-        { s: { r: 1, c: 9 }, e: { r: 1, c: 10 } }, // WANITA WASTAFEL
+        { s: { r: 1, c: 6 }, e: { r: 1, c: 7 } }, // PRIA WASTAFEL
+        { s: { r: 1, c: 8 }, e: { r: 1, c: 9 } }, // PRIA KRAN
+        { s: { r: 1, c: 10 }, e: { r: 1, c: 11 } }, // WANITA CLOSET
+        { s: { r: 1, c: 13 }, e: { r: 1, c: 14 } }, // WANITA WASTAFEL
+        { s: { r: 1, c: 15 }, e: { r: 1, c: 16 } }, // WANITA KRAN
       ];
 
       const thinBorder = {
@@ -319,14 +401,16 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         },
       });
 
+      const totalCols = new Set([1, 3, 6, 8, 10, 13, 15]);
+
       for (let r = 0; r < aoa.length; r++) {
-        for (let c = 0; c <= 10; c++) {
+        for (let c = 0; c <= 16; c++) {
           const ref = XLSX.utils.encode_cell({ r, c });
           if (!ws[ref]) ws[ref] = { t: 's', v: '' };
 
           if (r <= 2) {
-            const bg = c === 0 ? 'F1F5F9' : c <= 6 ? 'EFF6FF' : 'FFF1F2';
-            const fg = c === 0 ? '0F172A' : c <= 6 ? '1E3A8A' : '881337';
+            const bg = c === 0 ? 'F1F5F9' : c <= 9 ? 'EFF6FF' : 'FFF1F2';
+            const fg = c === 0 ? '0F172A' : c <= 9 ? '1E3A8A' : '881337';
             ws[ref].s = headerStyle(bg, fg);
           } else if (r === aoa.length - 1) {
             ws[ref].s = {
@@ -336,7 +420,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
               border: thinBorder,
             };
           } else {
-            const isTotalCol = c === 1 || c === 3 || c === 5 || c === 7 || c === 9;
+            const isTotalCol = totalCols.has(c);
             ws[ref].s = {
               font: {
                 name: 'Calibri',
@@ -360,9 +444,13 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         { wch: 30 }, // OUTLET
         { wch: 9 }, { wch: 22 }, // PRIA URINOIR
         { wch: 9 }, { wch: 22 }, // PRIA CLOSET
+        { wch: 20 }, // PRIA BIDET (JENIS)
         { wch: 9 }, { wch: 22 }, // PRIA WASTAFEL
+        { wch: 9 }, { wch: 22 }, // PRIA KRAN
         { wch: 9 }, { wch: 22 }, // WANITA CLOSET
+        { wch: 20 }, // WANITA BIDET (JENIS)
         { wch: 9 }, { wch: 22 }, // WANITA WASTAFEL
+        { wch: 9 }, { wch: 22 }, // WANITA KRAN
       ];
       ws['!rows'] = [{ hpt: 24 }, { hpt: 22 }, { hpt: 20 }];
 
@@ -448,6 +536,61 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
     );
   };
 
+  // Renders single JENIS column for BIDET
+  const renderBidetTypeCell = (
+    cat: ToiletAssetCategoryData | undefined,
+    outlet: Outlet,
+    toiletType: 'Pria' | 'Wanita'
+  ) => {
+    const variants =
+      cat && !cat.none && Array.isArray(cat.items)
+        ? Array.from(
+            new Set(
+              cat.items
+                .map((it) => String(it.variant || '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          )
+        : [];
+    const cellClickProps = canEdit
+      ? {
+          onClick: () => onEditSide(outlet, toiletType),
+          title: `Klik untuk ${cat ? 'edit' : 'isi'} Jenis Bidet Toilet ${toiletType} (${outlet.name})`,
+        }
+      : {};
+
+    return (
+      <td
+        {...cellClickProps}
+        className={`px-2.5 py-2.5 text-center border-b border-r border-slate-300 align-middle ${
+          canEdit ? 'cursor-pointer' : ''
+        }`}
+      >
+        {variants.length === 0 ? (
+          <span className="text-xs font-medium text-slate-400">-</span>
+        ) : (
+          <div className="flex flex-col items-center gap-1">
+            {variants.map((variant) => {
+              const isEco = variant.includes('ECO');
+              return (
+                <span
+                  key={variant}
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black uppercase whitespace-nowrap border ${
+                    isEco
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-sky-50 text-sky-800 border-sky-200'
+                  }`}
+                >
+                  {variant}
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </td>
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Banner Header */}
@@ -461,8 +604,10 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
               Data Aset Toilet Outlet
             </h2>
             <p className="text-xs text-purple-100 mt-1">
-              Inventaris jumlah &amp; merk <strong>Closet</strong>, <strong>Urinoir</strong>, dan{' '}
-              <strong>Wastafel</strong> per outlet &middot; Toilet Pria &amp; Wanita terpisah
+              Inventaris jumlah &amp; merk <strong>Closet</strong>, <strong>Urinoir</strong>,{' '}
+              <strong>Wastafel</strong>, <strong>Kran</strong>, serta jenis{' '}
+              <strong>Bidet (Jet Washer / Eco Washer)</strong> per outlet &middot; Toilet Pria
+              &amp; Wanita terpisah
             </p>
           </div>
         </div>
@@ -487,10 +632,10 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
       </div>
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-2xs">
           <span className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
-            Outlet Terdata Lengkap
+            Outlet Lengkap
           </span>
           <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
             {stats.completeOutlets}{' '}
@@ -515,6 +660,23 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
             Pria: <strong>{stats.closetPria}</strong> &middot; Wanita:{' '}
             <strong>{stats.closetWanita}</strong>
+          </p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-emerald-200/90 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider">
+              Jenis Bidet Closet
+            </span>
+            <Sparkles className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
+            {stats.bidetOutletCount}{' '}
+            <span className="text-xs font-bold text-slate-400">Outlet</span>
+          </div>
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Jet: <strong>{stats.jetWasherOutlets}</strong> &middot; Eco:{' '}
+            <strong>{stats.ecoWasherOutlets}</strong>
           </p>
         </div>
 
@@ -549,6 +711,22 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             <strong>{stats.wastafelWanita}</strong>
           </p>
         </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-amber-200/90 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black uppercase text-amber-700 tracking-wider">
+              Total Kran
+            </span>
+            <Wrench className="w-4 h-4 text-amber-600" />
+          </div>
+          <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
+            {stats.kranTotal.toLocaleString('id-ID')}
+          </div>
+          <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
+            Pria: <strong>{stats.kranPria}</strong> &middot; Wanita:{' '}
+            <strong>{stats.kranWanita}</strong>
+          </p>
+        </div>
       </div>
 
       {/* Filters Toolbar */}
@@ -559,7 +737,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama outlet, area, atau merk (misal: TOTO, American Standard)..."
+            placeholder="Cari nama outlet, area, jenis bidet (Jet/Eco Washer), atau merk..."
             className="w-full text-xs font-semibold pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 focus:border-purple-600 focus:ring-1 focus:ring-purple-600"
           />
         </div>
@@ -610,7 +788,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         </select>
       </div>
 
-      {/* Structured Spreadsheet Table (Matches Reference Layout) */}
+      {/* Structured Spreadsheet Table */}
       {paginatedOutlets.length === 0 ? (
         <div className="p-10 rounded-3xl bg-white border border-slate-200 text-center space-y-2">
           <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
@@ -636,7 +814,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead>
-                {/* Header Row 1: OUTLET | TOILET PRIA | TOILET WANITA | AKSI */}
+                {/* Header Row 1: OUTLET | TOILET PRIA (9) | TOILET WANITA (7) | AKSI */}
                 <tr className="text-[11px] font-black uppercase tracking-wider text-slate-900">
                   <th
                     rowSpan={3}
@@ -645,13 +823,13 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     OUTLET
                   </th>
                   <th
-                    colSpan={6}
+                    colSpan={9}
                     className="bg-blue-50 text-blue-950 px-3 py-2 text-center border-b border-r-2 border-slate-400"
                   >
                     TOILET PRIA
                   </th>
                   <th
-                    colSpan={4}
+                    colSpan={7}
                     className={`bg-rose-50 text-rose-950 px-3 py-2 text-center border-b ${
                       canEdit ? 'border-r-2' : ''
                     } border-slate-400`}
@@ -668,7 +846,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                   )}
                 </tr>
 
-                {/* Header Row 2: URINOIR | CLOSET | WASTAFEL (Pria) & CLOSET | WASTAFEL (Wanita) */}
+                {/* Header Row 2: URINOIR | CLOSET | BIDET (1) | WASTAFEL | KRAN (Pria) & CLOSET | BIDET (1) | WASTAFEL | KRAN (Wanita) */}
                 <tr className="text-[10.5px] font-black uppercase tracking-wide text-slate-900">
                   <th
                     colSpan={2}
@@ -683,11 +861,24 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     CLOSET
                   </th>
                   <th
+                    colSpan={1}
+                    className="bg-emerald-50/80 text-emerald-950 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    BIDET
+                  </th>
+                  <th
                     colSpan={2}
-                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r-2 border-slate-400"
+                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
                   >
                     WASTAFEL
                   </th>
+                  <th
+                    colSpan={2}
+                    className="bg-blue-50/70 px-2 py-1.5 text-center border-b border-r-2 border-slate-400"
+                  >
+                    KRAN
+                  </th>
+
                   <th
                     colSpan={2}
                     className="bg-rose-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
@@ -695,16 +886,28 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     CLOSET
                   </th>
                   <th
+                    colSpan={1}
+                    className="bg-emerald-50/80 text-emerald-950 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    BIDET
+                  </th>
+                  <th
+                    colSpan={2}
+                    className="bg-rose-50/70 px-2 py-1.5 text-center border-b border-r border-slate-400"
+                  >
+                    WASTAFEL
+                  </th>
+                  <th
                     colSpan={2}
                     className={`bg-rose-50/70 px-2 py-1.5 text-center border-b ${
                       canEdit ? 'border-r-2' : ''
                     } border-slate-400`}
                   >
-                    WASTAFEL
+                    KRAN
                   </th>
                 </tr>
 
-                {/* Header Row 3: TOTAL | MERK pairs */}
+                {/* Header Row 3: TOTAL | MERK pairs & single JENIS for BIDET */}
                 <tr className="text-[10.5px] font-black uppercase tracking-wide text-slate-800">
                   {/* TOILET PRIA: URINOIR */}
                   <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
@@ -722,7 +925,20 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     MERK
                   </th>
 
+                  {/* TOILET PRIA: BIDET (JENIS ONLY) */}
+                  <th className="bg-emerald-50/50 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[115px]">
+                    JENIS
+                  </th>
+
                   {/* TOILET PRIA: WASTAFEL */}
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET PRIA: KRAN */}
                   <th className="bg-blue-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
                     TOTAL
                   </th>
@@ -738,7 +954,20 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     MERK
                   </th>
 
+                  {/* TOILET WANITA: BIDET (JENIS ONLY) */}
+                  <th className="bg-emerald-50/50 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[115px]">
+                    JENIS
+                  </th>
+
                   {/* TOILET WANITA: WASTAFEL */}
+                  <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
+                    TOTAL
+                  </th>
+                  <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[105px]">
+                    MERK
+                  </th>
+
+                  {/* TOILET WANITA: KRAN */}
                   <th className="bg-rose-50/40 px-2.5 py-1.5 text-center border-b-2 border-r border-slate-400 whitespace-nowrap min-w-[68px]">
                     TOTAL
                   </th>
@@ -777,14 +1006,18 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                         </div>
                       </td>
 
-                      {/* TOILET PRIA: URINOIR -> CLOSET -> WASTAFEL */}
+                      {/* TOILET PRIA: URINOIR -> CLOSET -> BIDET (JENIS) -> WASTAFEL -> KRAN */}
                       {renderPairCells(rec?.pria?.urinoir, outlet, 'Pria', false)}
                       {renderPairCells(rec?.pria?.closet, outlet, 'Pria', false)}
-                      {renderPairCells(rec?.pria?.wastafel, outlet, 'Pria', true)}
+                      {renderBidetTypeCell(rec?.pria?.bidet, outlet, 'Pria')}
+                      {renderPairCells(rec?.pria?.wastafel, outlet, 'Pria', false)}
+                      {renderPairCells(rec?.pria?.kran, outlet, 'Pria', true)}
 
-                      {/* TOILET WANITA: CLOSET -> WASTAFEL */}
+                      {/* TOILET WANITA: CLOSET -> BIDET (JENIS) -> WASTAFEL -> KRAN */}
                       {renderPairCells(rec?.wanita?.closet, outlet, 'Wanita', false)}
-                      {renderPairCells(rec?.wanita?.wastafel, outlet, 'Wanita', canEdit)}
+                      {renderBidetTypeCell(rec?.wanita?.bidet, outlet, 'Wanita')}
+                      {renderPairCells(rec?.wanita?.wastafel, outlet, 'Wanita', false)}
+                      {renderPairCells(rec?.wanita?.kran, outlet, 'Wanita', canEdit)}
 
                       {canEdit && (
                         <td className="px-2.5 py-2 border-b border-slate-300 align-middle text-center">
@@ -847,19 +1080,34 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                     {stats.closetPria.toLocaleString('id-ID')}
                   </td>
                   <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Pria Bidet JENIS */}
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
                   {/* Pria Wastafel Total */}
                   <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
                     {stats.wastafelPria.toLocaleString('id-ID')}
                   </td>
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Pria Kran Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.kranPria.toLocaleString('id-ID')}
+                  </td>
                   <td className="px-3 py-2.5 border-r-2 border-slate-400" />
+
                   {/* Wanita Closet Total */}
                   <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
                     {stats.closetWanita.toLocaleString('id-ID')}
                   </td>
                   <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Wanita Bidet JENIS */}
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
                   {/* Wanita Wastafel Total */}
                   <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
                     {stats.wastafelWanita.toLocaleString('id-ID')}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-slate-300" />
+                  {/* Wanita Kran Total */}
+                  <td className="px-3 py-2.5 text-center border-r border-slate-300 tabular-nums">
+                    {stats.kranWanita.toLocaleString('id-ID')}
                   </td>
                   <td
                     className={`px-3 py-2.5 ${

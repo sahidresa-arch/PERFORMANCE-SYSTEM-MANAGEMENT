@@ -252,7 +252,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [dashboardPage, setDashboardPage] = useState<number>(1);
   const [dashboardPageSize, setDashboardPageSize] = useState<number>(20);
   const [formAreaFilter, setFormAreaFilter] = useState<string>('');
-  const [supabaseQuotaRestricted, setSupabaseQuotaRestricted] = useState<boolean>(false);
 
   // Tab for Notification Outlet Status (default null / tertutup agar dashboard tetap ringkas)
   const [notifTab, setNotifTab] = useState<'pending' | 'partial' | 'complete' | null>(null);
@@ -462,21 +461,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         m.pullToiletAssetsNow(),
       ]);
       await m.pullAllRemoteToLocal(true);
-      const billingBlocked = Boolean(
-        flushRes?.billingRestricted || m.isSupabaseBillingRestricted()
-      );
-      setSupabaseQuotaRestricted(billingBlocked);
       reloadInspections();
       reloadToiletAssets();
       refreshPendingSyncCount();
       const remCount = StorageService.getPendingInspectionSyncIds().length;
-      if (remCount === 0 && (flushRes.cloudSynced || pushed)) {
+      if (remCount === 0 && (flushRes.cloudSynced || flushRes.workerSynced || pushed)) {
         setStatusMessage('Seluruh laporan Show di perangkat ini berhasil disinkronkan ke Server Pusat!');
         setTimeout(() => setStatusMessage(''), 4000);
-      } else if (billingBlocked) {
-        setErrorMessage(
-          `Data di perangkat ini sudah ditarik/dikirim ke Server Worker lokal, tetapi Database Pusat (Supabase) sedang terblokir batas kuota Egress (HTTP 402). Perlu upgrade/reset kuota Supabase agar sinkronisasi antar-wilayah berjalan penuh.`
-        );
       } else if (remCount > 0) {
         setErrorMessage(
           `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik SINKRONKAN SHOW lagi.`
@@ -504,7 +495,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     import('../../lib/supabase')
       .then(async (m) => {
         try {
-          const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
+          await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
@@ -513,9 +504,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
             m.pullToiletAssetsNow(),
           ]);
-          if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
-            setSupabaseQuotaRestricted(true);
-          }
           if (dateChanged || masterOrDeltaChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
           refreshPendingSyncCount();
@@ -534,19 +522,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       import('../../lib/supabase')
         .then(async (m) => {
           if (StorageService.getPendingInspectionSyncIds().length > 0) {
-            const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
-            if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
-              setSupabaseQuotaRestricted(true);
-            }
+            await m.flushPendingInspectionSyncs().catch(() => null);
             refreshPendingSyncCount();
           }
           const [dateChanged, deltaChanged] = await Promise.all([
             m.mergeRemoteInspectionsForDateToLocal(selectedDate),
             m.mergeRemoteInspectionsToLocal(true),
           ]);
-          if (m.isSupabaseBillingRestricted()) {
-            setSupabaseQuotaRestricted(true);
-          }
           if (dateChanged || deltaChanged) reloadInspections();
         })
         .catch(() => {});
@@ -556,7 +538,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
-          const flushRes = await m.flushPendingInspectionSyncs().catch(() => null);
+          await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
@@ -565,9 +547,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
             m.pullToiletAssetsNow(),
           ]);
-          if (flushRes?.billingRestricted || m.isSupabaseBillingRestricted()) {
-            setSupabaseQuotaRestricted(true);
-          }
           if (dateChanged || masterOrDeltaChanged) reloadInspections();
           if (assetsChanged) reloadToiletAssets();
           refreshPendingSyncCount();
@@ -598,22 +577,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
     };
 
-    const handleQuotaEvent = (e: any) => {
-      if (e?.detail?.restricted) {
-        setSupabaseQuotaRestricted(true);
-      }
-    };
-
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
-    window.addEventListener('cinema-xxi-supabase-quota', handleQuotaEvent);
     window.addEventListener('online', handleReconnectOrVisible);
     document.addEventListener('visibilitychange', handleReconnectOrVisible);
     return () => {
       clearInterval(liveInterval);
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
-      window.removeEventListener('cinema-xxi-supabase-quota', handleQuotaEvent);
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
@@ -860,15 +831,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
     let cloudOk = false;
     let workerOk = false;
-    let billingRestricted = false;
     try {
       const m = await import('../../lib/supabase');
       const res = await m.syncInspectionToSupabaseDetailed(savedRecord);
       cloudOk = Boolean(res?.cloudSynced);
       workerOk = Boolean(res?.workerSynced);
-      billingRestricted = Boolean(res?.billingRestricted || m.isSupabaseBillingRestricted());
-      // Sekalian dorong jika ada show lain di HP yang sebelumnya masih tertunda
-      if (!billingRestricted && StorageService.getPendingInspectionSyncIds().length > 0) {
+      if (StorageService.getPendingInspectionSyncIds().length > 0) {
         const flushRes = await m.flushPendingInspectionSyncs();
         if (flushRes.cloudSynced && StorageService.getPendingInspectionSyncIds().length === 0) {
           cloudOk = true;
@@ -876,11 +844,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         if (flushRes.workerSynced) {
           workerOk = true;
         }
-        if (flushRes.billingRestricted) {
-          billingRestricted = true;
-        }
       }
-      setSupabaseQuotaRestricted(billingRestricted);
     } catch {
       cloudOk = false;
     } finally {
@@ -888,7 +852,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       refreshPendingSyncCount();
     }
 
-    if (cloudOk) {
+    if (cloudOk || workerOk) {
       setErrorMessage('');
       setStatusMessage(
         !allCompletedNow
@@ -898,16 +862,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       setTimeout(() => {
         setStatusMessage('');
       }, 5000);
-    } else if (workerOk && billingRestricted) {
-      setErrorMessage('');
-      setStatusMessage(
-        `Show ${currentShow} (${targetToiletType}) tersimpan di HP & Live Worker (${savedRecord.time})${noteSuffix}. Namun Database Pusat (Supabase) sedang terhenti karena batas kuota Egress tercapai (HTTP 402), sehingga sinkronisasi lintas wilayah menunggu pemulihan kuota Supabase.`
-      );
-    } else if (workerOk) {
-      setStatusMessage('');
-      setErrorMessage(
-        `Show ${currentShow} tersimpan di HP & Worker (${savedRecord.time}), namun sinkronisasi ke Database Pusat (Supabase) tertunda. Pastikan sinyal stabil lalu klik "SINKRONKAN SHOW".`
-      );
     } else {
       setStatusMessage('');
       setErrorMessage(
@@ -929,11 +883,67 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return;
     }
 
-    // 2. Validasi seluruh 16 titik pengecekan wajib dipilih (B / K / R) agar ceklis sah
+    // 2. Wajib Pendataan Data Aset Toilet (Closet, Urinoir, Wastafel, dan Kran) 1x per Outlet & Tipe Toilet Pria/Wanita
+    // Jika belum lengkap, form ceklis TIDAK BISA disubmit dan langsung memunculkan modal pendataan aset/kran
+    const normFormOutlet = resolveMigratedOutletId(formOutletId);
+    const hasSideAssetComplete =
+      selectedDate < ASSET_PROMPT_EFFECTIVE_DATE ||
+      StorageService.isToiletAssetFilled(normFormOutlet, formToiletType);
+
+    // 3. Validasi seluruh 16 titik pengecekan wajib dipilih (B / K / R) agar ceklis sah
     const uncheckedItems = CHECKLIST_ITEMS.filter((ci) => {
       const val = checklist[ci.key as keyof ToiletChecklist];
       return val !== 'B' && val !== 'K' && val !== 'R';
     });
+
+    if (!hasSideAssetComplete) {
+      const existingAsset = StorageService.getToiletAssetByOutlet(normFormOutlet);
+      const existingSide =
+        formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita;
+      const missingNewOnly = Boolean(existingSide?.closet && (!existingSide?.kran || !existingSide?.bidet));
+      const missingFieldsLabel = [
+        !existingSide?.kran ? 'Kran' : null,
+        !existingSide?.bidet ? 'Bidet Closet (Jet/Eco Washer)' : null,
+      ]
+        .filter(Boolean)
+        .join(' & ');
+      setErrorMessage(
+        missingNewOnly
+          ? `Tidak dapat submit form ceklis! Mohon lengkapi pertanyaan baru Data Aset ${missingFieldsLabel} untuk Toilet ${formToiletType} terlebih dahulu.`
+          : `Tidak dapat submit form ceklis! Outlet ${selectedOutlet.name} wajib mengisi Data Aset Toilet ${formToiletType} (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) terlebih dahulu.`
+      );
+
+      let pendingRecord: ToiletInspectionRecord | undefined;
+      if (uncheckedItems.length === 0) {
+        pendingRecord = {
+          id: `${formOutletId}-${selectedDate}-show${formShowNumber}-${formToiletType}`,
+          date: selectedDate,
+          outletId: formOutletId,
+          showNumber: formShowNumber,
+          type: formToiletType,
+          inspectorName: inspectorName || 'Cinema Staff',
+          checklist: checklist,
+          notes: notes,
+          status: 'Sudah Lapor',
+          time: new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        };
+      }
+
+      setAssetModalState({
+        isOpen: true,
+        mode: 'prompt',
+        outletId: normFormOutlet,
+        outletName: selectedOutlet.name,
+        toiletType: formToiletType,
+        showNumber: formShowNumber,
+        initialData: existingSide,
+        pendingRecord,
+      });
+      return;
+    }
 
     if (uncheckedItems.length > 0) {
       const labels = uncheckedItems
@@ -963,26 +973,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         minute: '2-digit',
       }),
     };
-
-    // 3. Wajib Pendataan Data Aset Toilet (1x saja per Outlet & Tipe Toilet Pria/Wanita) bagi yang BELUM mengisi (berlaku untuk Show 1 s/d 5)
-    if (
-      selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE &&
-      !StorageService.isToiletAssetFilled(formOutletId, formToiletType)
-    ) {
-      const existingAsset = StorageService.getToiletAssetByOutlet(formOutletId);
-      setAssetModalState({
-        isOpen: true,
-        mode: 'prompt',
-        outletId: formOutletId,
-        outletName: selectedOutlet.name,
-        toiletType: formToiletType,
-        showNumber: formShowNumber,
-        initialData:
-          formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
-        pendingRecord: record,
-      });
-      return;
-    }
 
     commitInspectionSave(record);
   };
@@ -1347,14 +1337,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <div className="font-extrabold uppercase tracking-tight">
-                {supabaseQuotaRestricted
-                  ? `${pendingSyncCount} Laporan Show Menunggu Pemulihan Kuota Server Pusat (Supabase HTTP 402)`
-                  : `${pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat`}
+                {`${pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat`}
               </div>
               <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
-                {supabaseQuotaRestricted
-                  ? 'Data sudah aman di HP & Worker lokal, namun Database Pusat (Supabase) sedang membatasi koneksi karena kuota Egress penuh (exceed_egress_quota). Setelah kuota Supabase diaktifkan kembali, klik Kirim Sekarang untuk menyinkronkan ke seluruh cabang.'
-                  : 'Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.'}
+                Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.
               </p>
             </div>
           </div>
@@ -1416,6 +1402,80 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Top Notice Alert for Missing Toilet Asset / Kran */}
+          {selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE && (() => {
+            const normOutlet = resolveMigratedOutletId(formOutletId);
+            const existingAsset = toiletAssets.find(
+              (rec) => resolveMigratedOutletId(rec.outletId) === normOutlet
+            );
+            const priaDone = StorageService.isToiletAssetSideComplete(existingAsset?.pria);
+            const wanitaDone = StorageService.isToiletAssetSideComplete(existingAsset?.wanita);
+            if (priaDone && wanitaDone) return null;
+
+            const activeDone = formToiletType === 'Pria' ? priaDone : wanitaDone;
+            const targetSide: 'Pria' | 'Wanita' = !activeDone
+              ? formToiletType
+              : !priaDone
+              ? 'Pria'
+              : 'Wanita';
+            const targetSideData =
+              targetSide === 'Pria' ? existingAsset?.pria : existingAsset?.wanita;
+            const missingKran = Boolean(targetSideData?.closet && !targetSideData?.kran);
+            const missingBidet = Boolean(targetSideData?.closet && !targetSideData?.bidet);
+            const missingNewOnly = missingKran || missingBidet;
+            const missingNewLabel = [
+              missingKran ? 'Kran' : null,
+              missingBidet ? 'Bidet Closet (Jet/Eco Washer)' : null,
+            ]
+              .filter(Boolean)
+              .join(' & ');
+            const missingSidesLabel = [
+              !priaDone ? 'Toilet Pria' : null,
+              !wanitaDone ? 'Toilet Wanita' : null,
+            ]
+              .filter(Boolean)
+              .join(' & ');
+
+            return (
+              <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
+                <div className="flex items-start space-x-3">
+                  <span className="p-2 rounded-xl bg-amber-500 text-white shrink-0 mt-0.5">
+                    <Database className="w-4 h-4" />
+                  </span>
+                  <div className="text-xs leading-relaxed">
+                    <div className="font-black uppercase tracking-tight text-amber-950">
+                      {missingNewOnly
+                        ? `PERTANYAAN BARU WAJIB: DATA ${missingNewLabel.toUpperCase()} (${missingSidesLabel})`
+                        : `WAJIB ISI DATA ASET TOILET, KRAN & BIDET (${missingSidesLabel})`}
+                    </div>
+                    <p className="font-semibold text-amber-900 mt-0.5">
+                      {missingNewOnly
+                        ? `Outlet ${selectedOutlet.name} belum mengisi data ${missingNewLabel} pada ${missingSidesLabel}. Wajib dilengkapi sebelum dapat submit form ceklis.`
+                        : `Outlet ${selectedOutlet.name} belum melengkapi Data Aset Toilet (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) pada ${missingSidesLabel}. Jika belum diisi, form ceklis tidak bisa disubmit.`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssetModalState({
+                      isOpen: true,
+                      mode: 'prompt',
+                      outletId: normOutlet,
+                      outletName: selectedOutlet.name,
+                      toiletType: targetSide,
+                      showNumber: formShowNumber,
+                      initialData: targetSideData,
+                    });
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase tracking-wide whitespace-nowrap shrink-0 shadow-xs transition cursor-pointer"
+                >
+                  {missingNewOnly ? `Lengkapi Aset (${targetSide})` : `Isi Data Aset (${targetSide})`}
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Double Input Guard Alert Banner if record exists */}
           {existingRecord && (
@@ -1862,35 +1922,48 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               {/* Mandatory Toilet Asset Notice Banner across all Shows if unfilled (Effective 2026-12-04) */}
               {selectedDate >= ASSET_PROMPT_EFFECTIVE_DATE && (() => {
                 const normOutlet = resolveMigratedOutletId(formOutletId);
-                const assetFilled = toiletAssets.some((rec) => {
-                  if (resolveMigratedOutletId(rec.outletId) !== normOutlet) return false;
-                  return formToiletType === 'Pria'
-                    ? StorageService.isToiletAssetSideComplete(rec.pria)
-                    : StorageService.isToiletAssetSideComplete(rec.wanita);
-                });
+                const existingAsset = toiletAssets.find(
+                  (rec) => resolveMigratedOutletId(rec.outletId) === normOutlet
+                );
+                const sideData =
+                  formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita;
+                const assetFilled = StorageService.isToiletAssetSideComplete(sideData);
+                const missingKran = Boolean(sideData?.closet && !sideData?.kran);
+                const missingBidet = Boolean(sideData?.closet && !sideData?.bidet);
+                const missingNewOnly = missingKran || missingBidet;
+                const missingNewLabel = [
+                  missingKran ? 'Kran' : null,
+                  missingBidet ? 'Bidet Closet (Jet Washer / Eco Washer)' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' & ');
                 return assetFilled ? (
                   <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center space-x-2.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      Data Aset <strong>Toilet {formToiletType}</strong> untuk outlet ini sudah
-                      tercatat. Anda dapat langsung mengirim Show {formShowNumber} tanpa perlu mengisi ulang.
+                      Data Aset <strong>Toilet {formToiletType}</strong> (Closet, Urinoir, Wastafel,
+                      Kran, &amp; Bidet Closet) untuk outlet ini sudah lengkap. Anda dapat langsung
+                      mengirim Show {formShowNumber}.
                     </span>
                   </div>
                 ) : (
-                  <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="p-3.5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-start space-x-2.5">
-                      <Database className="w-4 h-4 text-purple-700 shrink-0 mt-0.5" />
+                      <Database className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
                       <span>
-                        <strong>Pendataan Wajib 1x (Data Aset Toilet {formToiletType}):</strong>{' '}
-                        Outlet ini belum mengisi jumlah &amp; merk{' '}
-                        <strong>Closet, Urinoir, dan Wastafel</strong> untuk{' '}
-                        <strong>Toilet {formToiletType}</strong>. Silakan lengkapi sekarang atau sebelum mengirim Show {formShowNumber}.
+                        <strong>
+                          {missingNewOnly
+                            ? `Wajib Lengkapi Data ${missingNewLabel} (Toilet ${formToiletType}):`
+                            : `Wajib Isi Data Aset, Kran & Bidet (Toilet ${formToiletType}):`}
+                        </strong>{' '}
+                        {missingNewOnly
+                          ? `Mohon lengkapi data ${missingNewLabel} untuk Toilet ${formToiletType}. Form ceklis Show ${formShowNumber} belum bisa disubmit sebelum dilengkapi.`
+                          : `Outlet ini belum mengisi jumlah & merk Closet, Urinoir, Wastafel, Kran, serta jenis Bidet Closet (Jet/Eco Washer) untuk Toilet ${formToiletType}. Form ceklis tidak bisa disubmit sebelum dilengkapi.`}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        const existingAsset = StorageService.getToiletAssetByOutlet(normOutlet);
                         setAssetModalState({
                           isOpen: true,
                           mode: 'prompt',
@@ -1898,13 +1971,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           outletName: selectedOutlet.name,
                           toiletType: formToiletType,
                           showNumber: formShowNumber,
-                          initialData:
-                            formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita,
+                          initialData: sideData,
                         });
                       }}
-                      className="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 shadow-xs transition cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 shadow-xs transition cursor-pointer"
                     >
-                      Isi Data Aset Sekarang
+                      {missingNewOnly ? 'Lengkapi Data Aset' : 'Isi Data Aset Sekarang'}
                     </button>
                   </div>
                 );
@@ -2891,7 +2963,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           showNumber={assetModalState.showNumber ?? formShowNumber}
           hasPendingInspection={Boolean(assetModalState.pendingRecord)}
           initialData={assetModalState.initialData}
-          onClose={() => setAssetModalState(null)}
+          onClose={() => {
+            const wasPending = Boolean(assetModalState.pendingRecord);
+            const tType = assetModalState.toiletType;
+            setAssetModalState(null);
+            if (wasPending) {
+              setErrorMessage(
+                `Form ceklis belum disubmit! Wajib mengisi Data Aset Toilet ${tType} (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) terlebih dahulu.`
+              );
+            }
+          }}
           onSave={handleSaveToiletAssetFromModal}
         />
       )}

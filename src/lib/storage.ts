@@ -5409,7 +5409,7 @@ export const StorageService = {
   },
 
   // =========================================================
-  // DATA ASET TOILET (CLOSET, URINOIR, WASTAFEL PER OUTLET - PRIA & WANITA)
+  // DATA ASET TOILET (CLOSET, URINOIR, WASTAFEL, KRAN, BIDET PER OUTLET - PRIA & WANITA)
   // =========================================================
   isToiletAssetSideComplete(side?: ToiletAssetSideData): boolean {
     if (!side) return false;
@@ -5421,10 +5421,18 @@ export const StorageService = {
         (item) => Boolean(item && String(item.brand || '').trim() && Number(item.count) > 0)
       );
     };
+    const isBidetValid = (cat?: ToiletAssetCategoryData): boolean => {
+      if (!cat) return false;
+      if (cat.none) return true;
+      if (!Array.isArray(cat.items) || cat.items.length === 0) return false;
+      return cat.items.every((item) => Boolean(item && String(item.variant || '').trim()));
+    };
     return (
       isCategoryValid(side.closet) &&
       isCategoryValid(side.urinoir) &&
-      isCategoryValid(side.wastafel)
+      isCategoryValid(side.wastafel) &&
+      isCategoryValid(side.kran) &&
+      isBidetValid(side.bidet)
     );
   },
 
@@ -5510,8 +5518,33 @@ export const StorageService = {
           id: item.id || `item_${idx}_${Date.now()}`,
           brand: String(item.brand || '').trim(),
           count: Math.max(0, Math.round(Number(item.count) || 0)),
+          ...(item.variant ? { variant: String(item.variant).trim().toUpperCase() } : {}),
         }))
         .filter((item) => item.brand && item.count > 0);
+      return {
+        hasMultipleBrands: Boolean(cat.hasMultipleBrands || items.length > 1),
+        none: items.length === 0,
+        items,
+      };
+    };
+
+    const sanitizeBidetCategory = (cat: ToiletAssetCategoryData): ToiletAssetCategoryData => {
+      if (cat.none) {
+        return { hasMultipleBrands: false, none: true, items: [] };
+      }
+      const seenVariants = new Set<string>();
+      const items = (Array.isArray(cat.items) ? cat.items : [])
+        .map((item, idx) => ({
+          id: item.id || `bidet_${idx}_${Date.now()}`,
+          brand: String(item.brand || '').trim(),
+          count: Math.max(0, Math.round(Number(item.count) || 0)),
+          variant: String(item.variant || '').trim().toUpperCase(),
+        }))
+        .filter((item) => {
+          if (!item.variant || seenVariants.has(item.variant)) return false;
+          seenVariants.add(item.variant);
+          return true;
+        });
       return {
         hasMultipleBrands: Boolean(cat.hasMultipleBrands || items.length > 1),
         none: items.length === 0,
@@ -5523,6 +5556,8 @@ export const StorageService = {
       closet: sanitizeCategory(sideData.closet),
       urinoir: sanitizeCategory(sideData.urinoir),
       wastafel: sanitizeCategory(sideData.wastafel),
+      kran: sideData.kran ? sanitizeCategory(sideData.kran) : undefined,
+      bidet: sideData.bidet ? sanitizeBidetCategory(sideData.bidet) : undefined,
       updatedAt: nowIso,
       updatedBy: actor,
     };
