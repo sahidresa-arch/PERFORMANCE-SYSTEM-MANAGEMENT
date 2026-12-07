@@ -970,6 +970,356 @@ export default {
       }
     }
 
+    // Handle /api/drive/* routes inside Cloudflare Worker
+    if (url.pathname.startsWith('/api/drive/')) {
+      const action = url.pathname.replace(/^\/api\/drive\//, '').split('/')[0].toLowerCase();
+      const jsonHeaders = {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, x-user-role',
+      };
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: jsonHeaders });
+      }
+
+      const DRIVE_CONFIG_KEY = '__GOOGLE_DRIVE_CONFIG__';
+      const DEFAULT_DRIVE_ROOT_FOLDER = 'Inspeksi Toilet XXI';
+
+      const validateGasUrl = (rawUrl: string) => {
+        const trimmed = String(rawUrl || '').trim();
+        if (!trimmed) return { valid: false, cleanUrl: '', error: 'URL Web App Google Apps Script wajib diisi.' };
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol !== 'https:' || parsed.hostname !== 'script.google.com') {
+            return { valid: false, cleanUrl: '', error: 'URL harus HTTPS dari domain script.google.com.' };
+          }
+          if (!parsed.pathname.startsWith('/macros/s/') || !parsed.pathname.endsWith('/exec')) {
+            return { valid: false, cleanUrl: '', error: 'Format URL harus /macros/s/.../exec.' };
+          }
+          return { valid: true, cleanUrl: parsed.toString() };
+        } catch {
+          return { valid: false, cleanUrl: '', error: 'Format URL tidak valid.' };
+        }
+      };
+
+      const maskUrl = (u: string) =>
+        !u ? '' : u.length <= 42 ? u : `${u.slice(0, 34)}...${u.slice(-10)}`;
+
+      const store = await getHydratedStore(env);
+      const getActiveCfg = () => {
+        const envUrl = String(env?.GOOGLE_DRIVE_WEBHOOK_URL || '').trim();
+        const envFolder = String(env?.GOOGLE_DRIVE_ROOT_FOLDER || '').trim();
+        const stored = store.cinema_config[DRIVE_CONFIG_KEY];
+        const storedUrl = String(stored?.webhookUrl || '').trim();
+        const storedFolder = String(stored?.rootFolder || '').trim();
+        const activeUrl = storedUrl || envUrl;
+        const rootFolder = storedFolder || envFolder || DEFAULT_DRIVE_ROOT_FOLDER;
+        const source = storedUrl ? 'config' : envUrl ? 'env' : 'none';
+        return {
+          webhookUrl: activeUrl,
+          rootFolder,
+          source,
+          updatedAt: stored?.updatedAt || null,
+          updatedBy: stored?.updatedBy || null,
+        };
+      };
+
+      const isAdminReq = String(request.headers.get('x-user-role') || '').toLowerCase() === 'admin';
+
+      if (action === 'config' && request.method === 'GET') {
+        const cfg = getActiveCfg();
+        return new Response(
+          JSON.stringify({
+            configured: Boolean(cfg.webhookUrl),
+            rootFolder: cfg.rootFolder,
+            source: cfg.source,
+            updatedAt: cfg.updatedAt,
+            updatedBy: cfg.updatedBy,
+            webhookUrlMasked: cfg.webhookUrl ? maskUrl(cfg.webhookUrl) : '',
+            ...(isAdminReq ? { webhookUrl: cfg.webhookUrl } : {}),
+          }),
+          { status: 200, headers: jsonHeaders }
+        );
+      }
+
+      if (action === 'config' && request.method === 'POST') {
+        if (!isAdminReq) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Hanya Admin yang dapat mengubah konfigurasi Google Drive.' }),
+            { status: 403, headers: jsonHeaders }
+          );
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const rawUrl = String(body?.webhookUrl || '').trim();
+        const rawFolder = String(body?.rootFolder || DEFAULT_DRIVE_ROOT_FOLDER)
+          .replace(/[\\/:*?"<>|]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80);
+        const updatedBy = String(body?.updatedBy || 'Admin').slice(0, 80);
+
+        if (rawUrl) {
+          const check = validateGasUrl(rawUrl);
+          if (!check.valid) {
+            return new Response(JSON.stringify({ ok: false, error: check.error }), {
+              status: 400,
+              headers: jsonHeaders,
+            });
+          }
+          const nowIso = new Date().toISOString();
+          store.cinema_config[DRIVE_CONFIG_KEY] = {
+            id: DRIVE_CONFIG_KEY,
+            webhookUrl: check.cleanUrl,
+            rootFolder: rawFolder || DEFAULT_DRIVE_ROOT_FOLDER,
+            updatedAt: nowIso,
+            updatedBy,
+          };
+          await persistEdgeStore(store, env, ctx);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              configured: true,
+              rootFolder: rawFolder || DEFAULT_DRIVE_ROOT_FOLDER,
+              webhookUrlMasked: maskUrl(check.cleanUrl),
+              updatedAt: nowIso,
+            }),
+            { status: 200, headers: jsonHeaders }
+          );
+        }
+
+        delete store.cinema_config[DRIVE_CONFIG_KEY];
+        await persistEdgeStore(store, env, ctx);
+        const fallback = getActiveCfg();
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            configured: Boolean(fallback.webhookUrl),
+            rootFolder: fallback.rootFolder,
+            webhookUrlMasked: fallback.webhookUrl ? maskUrl(fallback.webhookUrl) : '',
+          }),
+          { status: 200, headers: jsonHeaders }
+        );
+      }
+
+      if (action === 'test' && request.method === 'POST') {
+        if (!isAdminReq) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Hanya Admin yang dapat mengetes koneksi Google Drive.' }),
+            { status: 403, headers: jsonHeaders }
+          );
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const cfg = getActiveCfg();
+        const candidateUrl = String(body?.webhookUrl || cfg.webhookUrl || '').trim();
+        const check = validateGasUrl(candidateUrl);
+        if (!check.valid) {
+          return new Response(JSON.stringify({ ok: false, error: check.error }), {
+            status: 400,
+            headers: jsonHeaders,
+          });
+        }
+        const rootFolder =
+          String(body?.rootFolder || cfg.rootFolder || DEFAULT_DRIVE_ROOT_FOLDER)
+            .replace(/[\\/:*?"<>|]/g, ' ')
+            .trim() || DEFAULT_DRIVE_ROOT_FOLDER;
+
+        try {
+          const upstream = await fetch(check.cleanUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'test', rootFolder }),
+            redirect: 'follow',
+          });
+          const text = await upstream.text();
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = null;
+          }
+          if (!upstream.ok || !parsed?.ok) {
+            let diagError = parsed?.error || '';
+            if (!diagError) {
+              const lowerText = text.toLowerCase();
+              if (String(upstream.url || '').includes('accounts.google.com') || lowerText.includes('servicelogin')) {
+                diagError =
+                  'Akses Apps Script masih meminta login Google! Ubah "Who has access" menjadi "Anyone" lalu Deploy ulang.';
+              } else {
+                diagError = `Apps Script merespons HTTP ${upstream.status}, namun belum mengembalikan status OK.`;
+              }
+            }
+            return new Response(JSON.stringify({ ok: false, error: diagError }), {
+              status: 502,
+              headers: jsonHeaders,
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              message: parsed.message || `Koneksi berhasil! Folder "${rootFolder}" siap di Google Drive.`,
+              folderUrl: parsed.folderUrl || undefined,
+            }),
+            { status: 200, headers: jsonHeaders }
+          );
+        } catch (err: any) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: `Gagal menghubungi Google Apps Script: ${err?.message || 'Timeout'}`,
+            }),
+            { status: 502, headers: jsonHeaders }
+          );
+        }
+      }
+
+      if (action === 'upload-inspection-photos' && request.method === 'POST') {
+        const cfg = getActiveCfg();
+        if (!cfg.webhookUrl) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              code: 'DRIVE_NOT_CONFIGURED',
+              error: 'Google Drive belum disambungkan oleh Admin.',
+            }),
+            { status: 503, headers: jsonHeaders }
+          );
+        }
+        const check = validateGasUrl(cfg.webhookUrl);
+        if (!check.valid) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Konfigurasi URL Google Drive tidak valid.' }),
+            { status: 500, headers: jsonHeaders }
+          );
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const date = String(body.date || '').trim();
+        const outletName = String(body.outletName || body.outletId || 'OUTLET')
+          .replace(/[\\/:*?"<>|]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 100);
+        const toiletType = body.toiletType === 'Wanita' ? 'Wanita' : 'Pria';
+        const showNumber = Math.min(5, Math.max(1, Number(body.showNumber) || 1));
+        const inspectorName = String(body.inspectorName || 'Cinema Staff').slice(0, 80);
+        const photos = Array.isArray(body.photos) ? body.photos : [];
+
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || photos.length === 0 || photos.length > 16) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Parameter tanggal atau daftar foto tidak valid.' }),
+            { status: 400, headers: jsonHeaders }
+          );
+        }
+
+        const cleanFiles = [];
+        for (const p of photos) {
+          const itemKey = String(p?.itemKey || '').trim();
+          const itemLabel = String(p?.itemLabel || itemKey).slice(0, 60);
+          const fileName = String(p?.fileName || `${itemKey}.jpg`)
+            .replace(/[^A-Za-z0-9_.-]/g, '_')
+            .slice(0, 80);
+          const mimeType =
+            p?.mimeType === 'image/png' || p?.mimeType === 'image/webp' ? p.mimeType : 'image/jpeg';
+          const base64 = String(p?.base64 || '').replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+          if (!/^[a-zA-Z0-9_]{1,32}$/.test(itemKey) || !base64 || base64.length > 2_000_000) {
+            return new Response(
+              JSON.stringify({ ok: false, error: `Data foto tidak valid untuk "${itemLabel}".` }),
+              { status: 400, headers: jsonHeaders }
+            );
+          }
+          cleanFiles.push({ itemKey, itemLabel, fileName, mimeType, base64 });
+        }
+
+        try {
+          const upstream = await fetch(check.cleanUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'uploadBatch',
+              rootFolder: cfg.rootFolder,
+              date,
+              outletName,
+              toiletType,
+              showNumber,
+              inspectorName,
+              files: cleanFiles,
+            }),
+            redirect: 'follow',
+          });
+          const rawText = await upstream.text();
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parsed = null;
+          }
+          if (!upstream.ok || !parsed?.ok || !Array.isArray(parsed?.results)) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: parsed?.error || 'Gagal menyimpan foto ke Google Drive.',
+              }),
+              { status: 502, headers: jsonHeaders }
+            );
+          }
+          const uploaded = parsed.results.map((r: any) => {
+            const fileId = String(r.fileId || '').trim();
+            return {
+              itemKey: String(r.itemKey || ''),
+              fileId,
+              fileName: String(r.fileName || ''),
+              url: fileId ? `/api/drive/image?id=${encodeURIComponent(fileId)}&sz=w1200` : String(r.viewUrl || ''),
+              thumbnailUrl: fileId ? `/api/drive/image?id=${encodeURIComponent(fileId)}&sz=w400` : String(r.thumbnailUrl || ''),
+              viewUrl: fileId ? `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view` : String(r.viewUrl || ''),
+            };
+          });
+          return new Response(JSON.stringify({ ok: true, results: uploaded }), {
+            status: 200,
+            headers: jsonHeaders,
+          });
+        } catch (err: any) {
+          return new Response(
+            JSON.stringify({ ok: false, error: `Upload Google Drive gagal: ${err?.message || 'Timeout'}` }),
+            { status: 502, headers: jsonHeaders }
+          );
+        }
+      }
+
+      if (action === 'image' && request.method === 'GET') {
+        const fileId = String(url.searchParams.get('id') || '').trim();
+        const rawSz = String(url.searchParams.get('sz') || 'w1000').trim();
+        const sz = rawSz === 'w400' ? 'w400' : rawSz === 'w1200' ? 'w1200' : 'w1000';
+        if (!/^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
+          return new Response(null, { status: 400 });
+        }
+        const candidates = [
+          `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=${sz}`,
+          `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=${sz}`,
+        ];
+        for (const targetUrl of candidates) {
+          try {
+            const upstream = await fetch(targetUrl, { redirect: 'follow' });
+            const contentType = upstream.headers.get('content-type') || '';
+            if (upstream.ok && contentType.startsWith('image/')) {
+              return new Response(upstream.body, {
+                status: 200,
+                headers: {
+                  'Content-Type': contentType,
+                  'Cache-Control': 'public, max-age=86400',
+                  'Access-Control-Allow-Origin': '*',
+                },
+              });
+            }
+          } catch {
+            // continue
+          }
+        }
+        return new Response(null, { status: 404 });
+      }
+    }
+
     // Serve static frontend assets (./dist)
     if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
       return env.ASSETS.fetch(request);

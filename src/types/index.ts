@@ -103,6 +103,15 @@ export interface ToiletChecklist {
   calfresh: 'B' | 'K' | 'R' | '-' | '';
 }
 
+export interface ToiletInspectionPhoto {
+  fileId: string;
+  url: string;
+  thumbnailUrl: string;
+  viewUrl?: string;
+  capturedAt: string;
+  fileName?: string;
+}
+
 export interface ToiletInspectionRecord {
   id: string;
   outletId: string;
@@ -113,6 +122,7 @@ export interface ToiletInspectionRecord {
   time: string;
   notes?: string;
   checklist: ToiletChecklist;
+  photos?: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>>;
   status: 'Sudah Lapor' | 'Belum Lapor';
 }
 

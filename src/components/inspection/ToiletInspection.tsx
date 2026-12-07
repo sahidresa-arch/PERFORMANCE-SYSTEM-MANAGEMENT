@@ -6,6 +6,7 @@ import {
   ToiletChecklist,
   ToiletAssetRecord,
   ToiletAssetSideData,
+  ToiletInspectionPhoto,
 } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { CHECKLIST_ITEMS } from '../../lib/constants';
@@ -17,6 +18,15 @@ import {
 } from '../../lib/data/aparExtraOutlets';
 import { ToiletAssetModal } from './ToiletAssetModal';
 import { ToiletAssetsView } from './ToiletAssetsView';
+import { DriveSetupModal } from './DriveSetupModal';
+import { InspectionPhotoGalleryModal } from './InspectionPhotoGalleryModal';
+import {
+  CapturedInspectionPhotoDraft,
+  DriveConfigStatus,
+  fetchDriveConfigStatus,
+  processInspectionPhoto,
+  uploadInspectionPhotoDraftsToDrive,
+} from '../../lib/photoUtils';
 import {
   ClipboardCheck,
   Save,
@@ -58,9 +68,14 @@ import {
   Search,
   X,
   Database,
+  Camera,
+  HardDrive,
+  Loader2,
+  ZoomIn,
 } from 'lucide-react';
 
 const ASSET_PROMPT_EFFECTIVE_DATE = '2026-12-04';
+const PHOTO_PROMPT_EFFECTIVE_DATE = '2026-12-07';
 
 interface ToiletInspectionProps {
   currentUser: User | null;
@@ -125,6 +140,27 @@ const isExcludedFromToiletInspection = (outlet: { id: string; name: string }) =>
     upperName.includes('HS AEON SENTUL') ||
     upperName.includes('HS MARGO CITY') ||
     upperName.includes('PREMIERE PESONA SQUARE')
+  );
+};
+
+const PHOTO_TRIAL_OUTLET_IDS = new Set([
+  'apar-extra-alam-sutera-xxi',
+  'apar-extra-cafe-alam-sutera-xxi',
+  'apar-extra-premiere-alam-sutera-xxi',
+  'apar-extra-imax-alam-sutera-xxi',
+]);
+
+const isPhotoTrialOutlet = (
+  outlet?: { id?: string | null; name?: string | null } | null
+): boolean => {
+  if (!outlet) return false;
+  const rawId = (outlet.id || '').trim().toLowerCase();
+  const migratedId = resolveMigratedOutletId(outlet.id).toLowerCase();
+  const upperName = (outlet.name || '').trim().toUpperCase();
+  return (
+    PHOTO_TRIAL_OUTLET_IDS.has(rawId) ||
+    PHOTO_TRIAL_OUTLET_IDS.has(migratedId) ||
+    upperName.includes('ALAM SUTERA')
   );
 };
 
@@ -439,6 +475,36 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
     StorageService.getPendingInspectionSyncIds().length
   );
+
+  // Google Drive & 16-Point Photo Inspection State (Opsi A)
+  const [driveConfigStatus, setDriveConfigStatus] = useState<DriveConfigStatus>({
+    configured: false,
+    rootFolder: 'Inspeksi Toilet XXI',
+    source: 'none',
+  });
+  const [isDriveSetupOpen, setIsDriveSetupOpen] = useState(false);
+  const [photoDraftsByShowKey, setPhotoDraftsByShowKey] = useState<
+    Record<string, Partial<Record<keyof ToiletChecklist, CapturedInspectionPhotoDraft>>>
+  >({});
+  const [processingPhotoKey, setProcessingPhotoKey] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(
+    null
+  );
+  const [previewDraftPhoto, setPreviewDraftPhoto] = useState<{
+    label: string;
+    url: string;
+  } | null>(null);
+  const [galleryModalState, setGalleryModalState] = useState<{
+    isOpen: boolean;
+    outletId: string;
+    outletName: string;
+    toiletType: 'Pria' | 'Wanita';
+    showNumber: number;
+  } | null>(null);
+
+  useEffect(() => {
+    fetchDriveConfigStatus(false).then(setDriveConfigStatus).catch(() => {});
+  }, []);
 
   const refreshPendingSyncCount = useCallback(() => {
     setPendingSyncCount(StorageService.getPendingInspectionSyncIds().length);
@@ -870,7 +936,164 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     }
   };
 
-  const handleSaveInspection = (e: React.FormEvent) => {
+  const activeShowDraftKey = `${resolveMigratedOutletId(formOutletId)}|${selectedDate}|${formToiletType}|${formShowNumber}`;
+  const activePhotoDrafts = photoDraftsByShowKey[activeShowDraftKey] || {};
+  const isPhotoTrialActiveOutlet = isPhotoTrialOutlet(selectedOutlet);
+  const isPhotoRequiredForDate =
+    isPhotoTrialActiveOutlet && selectedDate >= PHOTO_PROMPT_EFFECTIVE_DATE;
+
+  const handleCapturePhoto = async (
+    itemKey: keyof ToiletChecklist,
+    itemIndex: number,
+    itemLabel: string,
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    if (!isShowUnlocked(formShowNumber, formOutletId, formToiletType)) {
+      const firstMissing = getFirstIncompleteShow(formOutletId, formToiletType);
+      setErrorMessage(
+        `Tidak dapat mengambil foto Show ${formShowNumber} karena Show ${firstMissing} belum selesai!`
+      );
+      setFormShowNumber(firstMissing);
+      return;
+    }
+
+    setProcessingPhotoKey(String(itemKey));
+    setErrorMessage('');
+    try {
+      const processed = await processInspectionPhoto(file, {
+        outletName: selectedOutlet.name,
+        date: selectedDate,
+        toiletType: formToiletType,
+        showNumber: formShowNumber,
+        itemIndex: itemIndex + 1,
+        itemKey,
+        itemLabel,
+      });
+      setPhotoDraftsByShowKey((prev) => ({
+        ...prev,
+        [activeShowDraftKey]: {
+          ...(prev[activeShowDraftKey] || {}),
+          [itemKey]: processed,
+        },
+      }));
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Gagal memproses foto. Silakan ambil ulang.');
+    } finally {
+      setProcessingPhotoKey(null);
+    }
+  };
+
+  const handleRemoveDraftPhoto = (itemKey: keyof ToiletChecklist) => {
+    setPhotoDraftsByShowKey((prev) => {
+      const current = { ...(prev[activeShowDraftKey] || {}) };
+      delete current[itemKey];
+      return {
+        ...prev,
+        [activeShowDraftKey]: current,
+      };
+    });
+  };
+
+  const getAttachedPhotoCount = (
+    drafts: Partial<Record<keyof ToiletChecklist, CapturedInspectionPhotoDraft>>,
+    savedPhotos?: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>>
+  ): number => {
+    return CHECKLIST_ITEMS.filter((ci) => {
+      const k = ci.key as keyof ToiletChecklist;
+      return Boolean(drafts[k] || savedPhotos?.[k]);
+    }).length;
+  };
+
+  const uploadPhotosAndCommitInspection = async (
+    baseRecord: ToiletInspectionRecord,
+    extraNote?: string
+  ) => {
+    const showKey = `${resolveMigratedOutletId(baseRecord.outletId)}|${baseRecord.date}|${baseRecord.type}|${baseRecord.showNumber}`;
+    const draftsMap = photoDraftsByShowKey[showKey] || {};
+    const draftEntries = Object.values(draftsMap).filter(Boolean) as CapturedInspectionPhotoDraft[];
+    const existingSavedPhotos = baseRecord.photos || {};
+
+    let mergedPhotos: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>> = {
+      ...existingSavedPhotos,
+    };
+
+    if (draftEntries.length > 0) {
+      let latestCfg = driveConfigStatus;
+      if (!latestCfg.configured) {
+        latestCfg = await fetchDriveConfigStatus(false);
+        setDriveConfigStatus(latestCfg);
+      }
+
+      if (!latestCfg.configured) {
+        setErrorMessage(
+          roleStr === 'admin'
+            ? 'Google Drive Pusat belum disambungkan! Klik tombol "Setup Google Drive" di bagian atas agar foto 16 titik dapat tersimpan otomatis ke Google Drive Anda.'
+            : 'Google Drive Pusat belum disambungkan oleh Admin. Hubungi Admin untuk menyambungkan Google Drive sebelum mengirim laporan foto.'
+        );
+        if (roleStr === 'admin') {
+          setIsDriveSetupOpen(true);
+        }
+        return;
+      }
+
+      setIsSavingInspection(true);
+      setErrorMessage('');
+      setStatusMessage(
+        `Mengupload ${draftEntries.length} foto Show ${baseRecord.showNumber} (${baseRecord.type}) ke Google Drive...`
+      );
+      try {
+        const outletName =
+          outlets.find((o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(baseRecord.outletId))
+            ?.name || selectedOutlet.name;
+
+        const uploadedMap = await uploadInspectionPhotoDraftsToDrive({
+          outletId: baseRecord.outletId,
+          outletName,
+          date: baseRecord.date,
+          toiletType: baseRecord.type,
+          showNumber: baseRecord.showNumber,
+          inspectorName: baseRecord.inspectorName,
+          drafts: draftEntries,
+          onProgress: (uploaded, total) => {
+            setUploadProgress({ uploaded, total });
+          },
+        });
+
+        mergedPhotos = {
+          ...mergedPhotos,
+          ...uploadedMap,
+        };
+
+        // Clear local compressed drafts for this show once safely stored in Drive
+        setPhotoDraftsByShowKey((prev) => {
+          const copy = { ...prev };
+          delete copy[showKey];
+          return copy;
+        });
+      } catch (err: any) {
+        setIsSavingInspection(false);
+        setUploadProgress(null);
+        setStatusMessage('');
+        setErrorMessage(
+          err?.message ||
+            'Upload foto ke Google Drive gagal. Pastikan koneksi internet stabil lalu klik Simpan lagi.'
+        );
+        return;
+      } finally {
+        setUploadProgress(null);
+      }
+    }
+
+    const recordWithPhotos: ToiletInspectionRecord =
+      Object.keys(mergedPhotos).length > 0
+        ? { ...baseRecord, photos: mergedPhotos }
+        : baseRecord;
+
+    await commitInspectionSave(recordWithPhotos, extraNote);
+  };
+
+  const handleSaveInspection = async (e: React.FormEvent) => {
     e.preventDefault();
 
     // 1. Validasi Urutan Show (Wajib berurutan Show 1 -> 2 -> 3 -> 4 -> 5)
@@ -883,8 +1106,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return;
     }
 
-    // 2. Wajib Pendataan Data Aset Toilet (Closet, Urinoir, Wastafel, dan Kran) 1x per Outlet & Tipe Toilet Pria/Wanita
-    // Jika belum lengkap, form ceklis TIDAK BISA disubmit dan langsung memunculkan modal pendataan aset/kran
+    // 2. Wajib Pendataan Data Aset Toilet (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) 1x per Outlet & Tipe Toilet Pria/Wanita
     const normFormOutlet = resolveMigratedOutletId(formOutletId);
     const hasSideAssetComplete =
       selectedDate < ASSET_PROMPT_EFFECTIVE_DATE ||
@@ -895,6 +1117,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       const val = checklist[ci.key as keyof ToiletChecklist];
       return val !== 'B' && val !== 'K' && val !== 'R';
     });
+
+    // 4. Validasi wajib foto 16 titik pengecekan (Opsi A - efektif mulai 2026-12-07)
+    const missingPhotoItems = isPhotoRequiredForDate
+      ? CHECKLIST_ITEMS.filter((ci) => {
+          const k = ci.key as keyof ToiletChecklist;
+          return !activePhotoDrafts[k] && !existingRecord?.photos?.[k];
+        })
+      : [];
 
     if (!hasSideAssetComplete) {
       const existingAsset = StorageService.getToiletAssetByOutlet(normFormOutlet);
@@ -914,7 +1144,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       );
 
       let pendingRecord: ToiletInspectionRecord | undefined;
-      if (uncheckedItems.length === 0) {
+      if (uncheckedItems.length === 0 && missingPhotoItems.length === 0) {
         pendingRecord = {
           id: `${formOutletId}-${selectedDate}-show${formShowNumber}-${formToiletType}`,
           date: selectedDate,
@@ -923,6 +1153,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           type: formToiletType,
           inspectorName: inspectorName || 'Cinema Staff',
           checklist: checklist,
+          photos: existingRecord?.photos,
           notes: notes,
           status: 'Sudah Lapor',
           time: new Date().toLocaleTimeString('id-ID', {
@@ -956,6 +1187,17 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return;
     }
 
+    if (missingPhotoItems.length > 0) {
+      const labels = missingPhotoItems
+        .slice(0, 4)
+        .map((ci) => (ci.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : ci.label))
+        .join(', ');
+      setErrorMessage(
+        `Wajib mengambil foto pada seluruh 16 titik pengecekan Show ${formShowNumber}! (${missingPhotoItems.length} titik belum ada foto: ${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
+      );
+      return;
+    }
+
     setErrorMessage('');
 
     const record: ToiletInspectionRecord = {
@@ -966,6 +1208,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       type: formToiletType,
       inspectorName: inspectorName || 'Cinema Staff',
       checklist: checklist,
+      photos: existingRecord?.photos,
       notes: notes,
       status: 'Sudah Lapor',
       time: new Date().toLocaleTimeString('id-ID', {
@@ -974,7 +1217,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }),
     };
 
-    commitInspectionSave(record);
+    await uploadPhotosAndCommitInspection(record);
   };
 
   const handleOpenEditAssetSide = (outlet: Outlet, toiletType: 'Pria' | 'Wanita') => {
@@ -990,7 +1233,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     });
   };
 
-  const handleSaveToiletAssetFromModal = (sideData: ToiletAssetSideData) => {
+  const handleSaveToiletAssetFromModal = async (sideData: ToiletAssetSideData) => {
     if (!assetModalState) return;
     const actorName =
       currentUser?.name || inspectorName || currentUser?.username || 'Cinema Staff';
@@ -1005,7 +1248,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     if (assetModalState.mode === 'prompt' && assetModalState.pendingRecord) {
       const pending = assetModalState.pendingRecord;
       setAssetModalState(null);
-      commitInspectionSave(pending, 'Data Aset Toilet berhasil disimpan');
+      await uploadPhotosAndCommitInspection(pending, 'Data Aset Toilet berhasil disimpan');
       return;
     }
 
@@ -1258,8 +1501,29 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           </div>
         </div>
 
-        {/* View Switcher Tabs + Live Sync Button */}
+        {/* View Switcher Tabs + Live Sync Button + Admin Google Drive Setup */}
         <div className="flex flex-wrap items-center gap-2">
+          {roleStr === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setIsDriveSetupOpen(true)}
+              title="Pengaturan Google Drive Pusat untuk Foto 16 Titik"
+              className={`px-3 py-2 rounded-xl border text-[11px] font-extrabold transition cursor-pointer flex items-center space-x-1.5 shadow-2xs ${
+                driveConfigStatus.configured
+                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-400 text-amber-900'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  driveConfigStatus.configured ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>{driveConfigStatus.configured ? 'GOOGLE DRIVE AKTIF' : 'SETUP GOOGLE DRIVE'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleManualInspectionSync}
@@ -1832,30 +2096,113 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </div>
               </div>
 
-              {/* 16 Checkpoints Matrix Cards Layout with DROPDOWN inputs */}
+              {/* 16 Checkpoints Matrix Cards Layout with DROPDOWN (+ PHOTO CAPTURE FOR PILOT OUTLET) */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center space-x-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2">
                     <Sparkles className="w-4 h-4 text-amber-600" />
-                    <span>
-                      16 Titik Pengecekan Sanitasi &amp; Kebersihan Toilet — SHOW {formShowNumber}
-                    </span>
-                  </h3>
-                  <span className="text-[11px] text-slate-500 font-medium hidden sm:inline">
-                    Wajib pilih status (B / K / R) pada seluruh 16 titik untuk membuka Show berikutnya
-                  </span>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                      {isPhotoRequiredForDate
+                        ? '16 Titik Pengecekan Sanitasi & Foto Bukti'
+                        : '16 Titik Pengecekan Sanitasi'}{' '}
+                      — SHOW {formShowNumber}
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isPhotoRequiredForDate && (
+                      <>
+                        <span className="px-2.5 py-1 rounded-xl text-[10px] font-black border bg-sky-50 text-sky-900 border-sky-300 uppercase tracking-wide">
+                          Pilot Foto: Alam Sutera XXI
+                        </span>
+                        {(() => {
+                          const attachedCount = getAttachedPhotoCount(
+                            activePhotoDrafts,
+                            existingRecord?.photos
+                          );
+                          const isAllPhotosReady = attachedCount === 16;
+                          return (
+                            <span
+                              className={`px-2.5 py-1 rounded-xl text-[11px] font-black border flex items-center space-x-1.5 ${
+                                isAllPhotosReady
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                  : 'bg-amber-50 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>Foto Terlampir: {attachedCount} / 16 Titik</span>
+                            </span>
+                          );
+                        })()}
+                      </>
+                    )}
+
+                    {existingRecord?.photos && Object.keys(existingRecord.photos).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGalleryModalState({
+                            isOpen: true,
+                            outletId: formOutletId,
+                            outletName: selectedOutlet.name,
+                            toiletType: formToiletType,
+                            showNumber: formShowNumber,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-[11px] font-extrabold flex items-center space-x-1 cursor-pointer transition"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Galeri Foto</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {/* Horizontal Grid container for all 16 checklist items */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 lg:grid-cols-8 xl:grid-cols-16 gap-2.5">
-                  {CHECKLIST_ITEMS.map((item) => {
+                {isPhotoRequiredForDate && !driveConfigStatus.configured && (
+                  <div className="p-3 rounded-2xl bg-sky-50 border border-sky-300 text-sky-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start space-x-2">
+                      <HardDrive className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-black">Google Drive Pusat Belum Tersambung:</span>{' '}
+                        <span className="font-medium">
+                          {roleStr === 'admin'
+                            ? 'Klik "Setup Google Drive" agar foto dari seluruh outlet otomatis tersimpan rapi per tanggal di Google Drive Anda.'
+                            : 'Mohon info Admin untuk menghubungkan Google Drive Pusat agar form foto dapat dikirim.'}
+                        </span>
+                      </div>
+                    </div>
+                    {roleStr === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => setIsDriveSetupOpen(true)}
+                        className="px-3 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-black whitespace-nowrap shrink-0 cursor-pointer transition"
+                      >
+                        Setup Google Drive
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Responsive Grid container for all 16 checklist items */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-8 gap-3">
+                  {CHECKLIST_ITEMS.map((item, idx) => {
                     const itemKey = item.key as keyof ToiletChecklist;
+                    const itemLabel =
+                      item.key === 'urinoir' && formToiletType === 'Wanita'
+                        ? 'Dispenser FHU'
+                        : item.label;
                     const currentVal = checklist[itemKey] ?? '';
+                    const draftPhoto = activePhotoDrafts[itemKey];
+                    const savedPhoto = existingRecord?.photos?.[itemKey];
+                    const previewSrc =
+                      draftPhoto?.dataUrl || savedPhoto?.thumbnailUrl || savedPhoto?.url || '';
+                    const fullSrc = draftPhoto?.dataUrl || savedPhoto?.url || savedPhoto?.thumbnailUrl || '';
+                    const isProcessingThis = processingPhotoKey === String(itemKey);
 
                     return (
                       <div
                         key={item.key}
-                        className={`p-2.5 rounded-2xl border text-center transition flex flex-col justify-between ${
+                        className={`p-2.5 rounded-2xl border text-center transition flex flex-col justify-between gap-2 ${
                           !currentShowUnlocked
                             ? 'bg-slate-100 border-slate-200 opacity-60'
                             : currentVal === 'B'
@@ -1874,15 +2221,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                             </span>
                           </div>
                           <h4
-                            className="text-xs font-black text-slate-900 leading-tight mb-2 truncate"
-                            title={item.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : item.label}
+                            className="text-xs font-black text-slate-900 leading-tight mb-1.5 truncate"
+                            title={itemLabel}
                           >
-                            {item.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : item.label}
+                            {itemLabel}
                           </h4>
                         </div>
 
-                        {/* Dropdown Select for B, K, R with default empty */}
-                        <div className="mt-1">
+                        {/* Dropdown Select for B, K, R */}
+                        <div>
                           <select
                             value={currentVal}
                             disabled={!currentShowUnlocked}
@@ -1913,6 +2260,100 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                             </option>
                           </select>
                         </div>
+
+                        {/* Camera / Photo Capture Slot (Hanya aktif untuk Pilot Alam Sutera XXI atau jika sudah ada foto tersimpan) */}
+                        {(isPhotoRequiredForDate || Boolean(savedPhoto)) && (
+                        <div className="pt-1 border-t border-slate-200/70">
+                          {isProcessingThis ? (
+                            <div className="h-14 rounded-xl bg-amber-50 border border-amber-200 flex flex-col items-center justify-center text-[10px] font-bold text-amber-800">
+                              <Loader2 className="w-4 h-4 animate-spin mb-0.5" />
+                              <span>Kompres...</span>
+                            </div>
+                          ) : previewSrc ? (
+                            <div className="space-y-1">
+                              <div
+                                onClick={() =>
+                                  setPreviewDraftPhoto({
+                                    label: `${String(idx + 1).padStart(2, '0')}. ${itemLabel}`,
+                                    url: fullSrc,
+                                  })
+                                }
+                                className="relative h-14 w-full rounded-xl overflow-hidden border border-emerald-300 bg-slate-900 cursor-pointer group"
+                                title="Klik untuk perbesar foto"
+                              >
+                                <img
+                                  src={previewSrc}
+                                  alt={itemLabel}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition"
+                                />
+                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[9px] font-black">
+                                  ✓ Foto
+                                </span>
+                                <span className="absolute bottom-1 right-1 p-0.5 rounded bg-slate-900/75 text-white opacity-0 group-hover:opacity-100 transition">
+                                  <ZoomIn className="w-3 h-3" />
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1">
+                                <label
+                                  className={`flex-1 py-1 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-[10px] font-extrabold text-slate-700 flex items-center justify-center space-x-1 transition ${
+                                    !currentShowUnlocked ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                                  }`}
+                                >
+                                  <Camera className="w-3 h-3 text-amber-600" />
+                                  <span>Ulang</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    disabled={!currentShowUnlocked}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      handleCapturePhoto(itemKey, idx, itemLabel, f);
+                                      e.target.value = '';
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+                                {draftPhoto && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveDraftPhoto(itemKey)}
+                                    title="Hapus foto draft"
+                                    className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <label
+                              className={`h-14 w-full rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold transition ${
+                                !currentShowUnlocked
+                                  ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                                  : isPhotoRequiredForDate
+                                  ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-800 cursor-pointer'
+                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-600 cursor-pointer'
+                              }`}
+                            >
+                              <Camera className="w-4 h-4" />
+                              <span>{isPhotoRequiredForDate ? 'Foto Wajib' : 'Foto'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                disabled={!currentShowUnlocked}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  handleCapturePhoto(itemKey, idx, itemLabel, f);
+                                  e.target.value = '';
+                                }}
+                                className="hidden"
+                              />
+                            </label>
+                          )}
+                        </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1982,6 +2423,30 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 );
               })()}
 
+              {uploadProgress && (
+                <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-black text-sky-900">
+                    <span className="flex items-center space-x-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                      <span>Mengupload Foto ke Google Drive Pusat...</span>
+                    </span>
+                    <span>
+                      {uploadProgress.uploaded} / {uploadProgress.total} Foto
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-sky-200 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.round(
+                          (uploadProgress.uploaded / Math.max(1, uploadProgress.total)) * 100
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Submit Action Buttons */}
               <div className="flex items-center justify-between pt-4 border-t border-slate-100">
                 <button
@@ -1999,7 +2464,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 >
                   <Save className="w-4 h-4 text-white" />
                   <span>
-                    {isSavingInspection
+                    {uploadProgress
+                      ? `MENGUPLOAD FOTO (${uploadProgress.uploaded}/${uploadProgress.total})...`
+                      : isSavingInspection
                       ? `MENGIRIM SHOW ${formShowNumber} KE SERVER...`
                       : existingRecord
                       ? `PERBARUI SHOW ${formShowNumber} & LANJUT`
@@ -2606,9 +3073,32 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                                   Catatan: &quot;{rRecord.notes}&quot;
                                 </p>
                               )}
-                              <p className="text-[10px] text-slate-400 text-right">
-                                Pelapor: {rRecord.inspectorName} ({rRecord.time || '10:00'})
-                              </p>
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                {rRecord.photos && Object.keys(rRecord.photos).length > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setGalleryModalState({
+                                        isOpen: true,
+                                        outletId: rRecord.outletId,
+                                        outletName,
+                                        toiletType: rRecord.type,
+                                        showNumber: rRecord.showNumber,
+                                      });
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-900 text-[10px] font-black flex items-center space-x-1 cursor-pointer transition"
+                                  >
+                                    <Camera className="w-3 h-3" />
+                                    <span>Lihat Foto ({Object.keys(rRecord.photos).length})</span>
+                                  </button>
+                                ) : (
+                                  <span />
+                                )}
+                                <p className="text-[10px] text-slate-400 text-right">
+                                  Pelapor: {rRecord.inspectorName} ({rRecord.time || '10:00'})
+                                </p>
+                              </div>
                             </div>
                           );
                         })
@@ -2844,6 +3334,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                             const showInsp = getShowRecord(sNum, o.id, toiletType);
                             const hasSubmitted = Boolean(showInsp);
                             const hasR = showInsp && Object.values(showInsp.checklist || {}).includes('R');
+                            const hasPhotos = Boolean(
+                              showInsp?.photos && Object.keys(showInsp.photos).length > 0
+                            );
                             const unlocked = isShowUnlocked(sNum, o.id, toiletType);
 
                             return (
@@ -2857,10 +3350,17 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                                         ? 'bg-rose-100 text-rose-800 border-rose-300'
                                         : 'bg-emerald-100 text-emerald-800 border-emerald-300'
                                     }`}
-                                    title={hasR ? `Show ${sNum}: Sudah Ceklis (Ada Temuan R) - Klik untuk lihat` : `Show ${sNum}: Sudah Ceklis (Bersih) - Klik untuk lihat`}
+                                    title={
+                                      hasR
+                                        ? `Show ${sNum}: Sudah Ceklis (Ada Temuan R) - Klik untuk lihat`
+                                        : `Show ${sNum}: Sudah Ceklis (Bersih) - Klik untuk lihat`
+                                    }
                                   >
                                     <Check className="w-4 h-4 stroke-[3]" />
                                     {hasR && <span className="text-[10px] font-black text-rose-700">R</span>}
+                                    {hasPhotos && (
+                                      <Camera className="w-3 h-3 text-sky-700 opacity-85" />
+                                    )}
                                   </button>
                                 ) : (
                                   <button
@@ -2892,14 +3392,42 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           </td>
 
                           <td className="py-3 px-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleDirectInspect(o.id, undefined, toiletType)}
-                              className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-extrabold flex items-center space-x-1 mx-auto transition cursor-pointer shadow-2xs"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>LIHAT / ISI</span>
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              {(() => {
+                                const firstWithPhotos = [1, 2, 3, 4, 5].find((sNum) => {
+                                  const rec = getShowRecord(sNum, o.id, toiletType);
+                                  return Boolean(rec?.photos && Object.keys(rec.photos).length > 0);
+                                });
+                                if (!firstWithPhotos) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setGalleryModalState({
+                                        isOpen: true,
+                                        outletId: o.id,
+                                        outletName: o.name,
+                                        toiletType,
+                                        showNumber: firstWithPhotos,
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-extrabold flex items-center space-x-1 transition cursor-pointer shadow-2xs"
+                                    title="Lihat Galeri Foto Inspeksi"
+                                  >
+                                    <Camera className="w-3.5 h-3.5" />
+                                    <span>FOTO</span>
+                                  </button>
+                                );
+                              })()}
+                              <button
+                                type="button"
+                                onClick={() => handleDirectInspect(o.id, undefined, toiletType)}
+                                className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-extrabold flex items-center space-x-1 transition cursor-pointer shadow-2xs"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>LIHAT / ISI</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2975,6 +3503,63 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           }}
           onSave={handleSaveToiletAssetFromModal}
         />
+      )}
+
+      {/* Modal Pengaturan Google Drive Pusat (Khusus Admin) */}
+      <DriveSetupModal
+        isOpen={isDriveSetupOpen}
+        onClose={() => setIsDriveSetupOpen(false)}
+        updatedBy={currentUser?.name || currentUser?.username || 'Admin'}
+        onSaved={(nextStatus) => setDriveConfigStatus(nextStatus)}
+      />
+
+      {/* Modal Galeri Foto Inspeksi (16 Titik per Show) */}
+      {galleryModalState && (
+        <InspectionPhotoGalleryModal
+          isOpen={galleryModalState.isOpen}
+          onClose={() => setGalleryModalState(null)}
+          outletName={galleryModalState.outletName}
+          date={selectedDate}
+          toiletType={galleryModalState.toiletType}
+          initialShowNumber={galleryModalState.showNumber}
+          recordsByShow={{
+            1: getShowRecord(1, galleryModalState.outletId, galleryModalState.toiletType),
+            2: getShowRecord(2, galleryModalState.outletId, galleryModalState.toiletType),
+            3: getShowRecord(3, galleryModalState.outletId, galleryModalState.toiletType),
+            4: getShowRecord(4, galleryModalState.outletId, galleryModalState.toiletType),
+            5: getShowRecord(5, galleryModalState.outletId, galleryModalState.toiletType),
+          }}
+        />
+      )}
+
+      {/* Quick Preview Modal untuk Foto Draft di Form */}
+      {previewDraftPhoto && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/85 flex flex-col items-center justify-center p-4"
+          onClick={() => setPreviewDraftPhoto(null)}
+        >
+          <div
+            className="w-full max-w-2xl flex items-center justify-between text-white mb-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="px-3 py-1 rounded-xl bg-amber-500 text-white text-xs font-black">
+              {previewDraftPhoto.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewDraftPhoto(null)}
+              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <img
+            src={previewDraftPhoto.url}
+            alt={previewDraftPhoto.label}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[80vh] max-w-full rounded-2xl shadow-2xl border border-white/15 object-contain bg-slate-900"
+          />
+        </div>
       )}
     </div>
   );
