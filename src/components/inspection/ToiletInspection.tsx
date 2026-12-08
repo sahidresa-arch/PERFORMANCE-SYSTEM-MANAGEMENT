@@ -552,25 +552,25 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setIsSyncingLive(true);
     const outletToHeal =
       isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
-    const threeDaysAgoStr = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
-    const useDeltaModeForActiveDate = selectedDate >= threeDaysAgoStr;
 
     import('../../lib/supabase')
       .then(async (m) => {
         try {
-          await m.flushPendingInspectionSyncs().catch(() => null);
-          if (outletToHeal) {
-            await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+          if (StorageService.getPendingInspectionSyncIds().length > 0 && !m.isWorkerRateLimited()) {
+            await m.flushPendingInspectionSyncs().catch(() => null);
+            if (outletToHeal) {
+              await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+            }
           }
-          const [dateChanged, masterOrDeltaChanged, assetsChanged] = await Promise.all([
-            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-            m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
-            m.pullToiletAssetsNow(),
-          ]);
-          if (dateChanged || masterOrDeltaChanged) reloadInspections();
-          if (assetsChanged) reloadToiletAssets();
+          if (!m.isWorkerRateLimited()) {
+            const [dateChanged] = await Promise.all([
+              m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+              m.pullAllRemoteToLocal(false),
+            ]);
+            if (dateChanged) reloadInspections();
+          }
+          reloadInspections();
+          reloadToiletAssets();
           refreshPendingSyncCount();
         } finally {
           setIsSyncingLive(false);
@@ -591,11 +591,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             await m.flushPendingInspectionSyncs().catch(() => null);
             refreshPendingSyncCount();
           }
-          const [dateChanged, deltaChanged] = await Promise.all([
-            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-            m.mergeRemoteInspectionsToLocal(true),
-          ]);
-          if (dateChanged || deltaChanged) reloadInspections();
+          await m.pullAllRemoteToLocal(false);
+          reloadInspections();
         })
         .catch(() => {});
     };
@@ -605,23 +602,21 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       import('../../lib/supabase')
         .then(async (m) => {
           if (m.isWorkerRateLimited()) return;
-          await m.flushPendingInspectionSyncs().catch(() => null);
-          if (outletToHeal) {
-            await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+          if (StorageService.getPendingInspectionSyncIds().length > 0) {
+            await m.flushPendingInspectionSyncs().catch(() => null);
+            if (outletToHeal) {
+              await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+            }
           }
-          const [dateChanged, masterOrDeltaChanged, assetsChanged] = await Promise.all([
-            m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-            m.mergeRemoteInspectionsToLocal(useDeltaModeForActiveDate),
-            m.pullToiletAssetsNow(),
-          ]);
-          if (dateChanged || masterOrDeltaChanged) reloadInspections();
-          if (assetsChanged) reloadToiletAssets();
+          await m.pullAllRemoteToLocal(false);
+          reloadInspections();
+          reloadToiletAssets();
           refreshPendingSyncCount();
         })
         .catch(() => {});
     };
 
-    const liveInterval = setInterval(runLiveInspectionSync, 45000);
+    const liveInterval = setInterval(runLiveInspectionSync, 90000);
 
     const handleStorageUpdate = (e: any) => {
       const isNativeStorageEvent = e instanceof StorageEvent;
@@ -1543,11 +1538,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               onClick={() => {
                 setViewMode('assets');
                 import('../../lib/supabase')
-                  .then((m) =>
-                    m.pullToiletAssetsNow().then((changed) => {
-                      if (changed) reloadToiletAssets();
-                    })
-                  )
+                  .then((m) => {
+                    if (m.isWorkerRateLimited()) return;
+                    if (StorageService.getToiletAssets().length === 0) {
+                      return m.pullToiletAssetsNow().then((changed) => {
+                        if (changed) reloadToiletAssets();
+                      });
+                    }
+                    return m.pullAllRemoteToLocal(false).then(() => reloadToiletAssets());
+                  })
                   .catch(() => {});
               }}
               className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
@@ -1564,11 +1563,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               onClick={() => {
                 setViewMode('dashboard');
                 import('../../lib/supabase')
-                  .then((m) =>
-                    m.mergeRemoteInspectionsForDateToLocal(selectedDate).then((changed) => {
-                      if (changed) reloadInspections();
-                    })
-                  )
+                  .then((m) => {
+                    if (m.isWorkerRateLimited()) return;
+                    return m.pullAllRemoteToLocal(false).then(() => reloadInspections());
+                  })
                   .catch(() => {});
               }}
               className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${

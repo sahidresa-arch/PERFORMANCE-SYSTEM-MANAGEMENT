@@ -281,14 +281,62 @@ function mergeStoreTables(target: SyncStoreData, incoming: any): void {
   }
 }
 
+async function getD1StoreRow(env: any): Promise<any | null> {
+  const db = env?.DB || env?.SYNC_DB;
+  if (!db || typeof db.prepare !== 'function') return null;
+  try {
+    if (!g.__CINEMA_XXI_D1_READY__) {
+      await db
+        .prepare(
+          'CREATE TABLE IF NOT EXISTS cinema_xxi_sync_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT)'
+        )
+        .run();
+      g.__CINEMA_XXI_D1_READY__ = true;
+    }
+    const row: any = await db
+      .prepare('SELECT value FROM cinema_xxi_sync_kv WHERE key = ?')
+      .bind('CINEMA_XXI_STORE')
+      .first();
+    if (row && typeof row.value === 'string') {
+      return JSON.parse(row.value);
+    }
+  } catch {
+    // ignore D1 error
+  }
+  return null;
+}
+
+async function putD1StoreRow(env: any, payload: string): Promise<void> {
+  const db = env?.DB || env?.SYNC_DB;
+  if (!db || typeof db.prepare !== 'function') return;
+  try {
+    if (!g.__CINEMA_XXI_D1_READY__) {
+      await db
+        .prepare(
+          'CREATE TABLE IF NOT EXISTS cinema_xxi_sync_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT)'
+        )
+        .run();
+      g.__CINEMA_XXI_D1_READY__ = true;
+    }
+    await db
+      .prepare(
+        'INSERT INTO cinema_xxi_sync_kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      )
+      .bind('CINEMA_XXI_STORE', payload, new Date().toISOString())
+      .run();
+  } catch {
+    // ignore D1 error
+  }
+}
+
 async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncStoreData> {
   const store = g.__CINEMA_XXI_EDGE_STORE__;
   const now = Date.now();
-  if (store.hydrated && !forceRefresh && now - (store.lastHydratedAt || 0) < 8000) {
+  if (store.hydrated && !forceRefresh && now - (store.lastHydratedAt || 0) < 15000) {
     return store;
   }
 
-  // 1. Zero-Config Cloudflare Edge Cache API (fastest local colocation cache)
+  // 1. Zero-Config Cloudflare Edge Cache API (fastest local colocation cache, unlimited free)
   let loadedFromCache = false;
   try {
     const cache = (globalThis as any).caches?.default;
@@ -306,12 +354,24 @@ async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncSto
     // ignore cache error
   }
 
-  // 2. Optional Cloudflare KV Binding (SYNC_KV) - only on cold start or every 30s to save Worker CPU
+  // 2. Optional Cloudflare D1 Binding (DB / SYNC_DB - 5M free reads/day, 100k free writes/day)
+  if (
+    (env?.DB || env?.SYNC_DB) &&
+    (!store.hydrated || !loadedFromCache || now - (store.lastD1HydratedAt || 0) > 60000)
+  ) {
+    const d1Raw = await getD1StoreRow(env);
+    if (d1Raw && typeof d1Raw === 'object') {
+      mergeStoreTables(store, d1Raw);
+      store.lastD1HydratedAt = now;
+    }
+  }
+
+  // 3. Optional Cloudflare KV Binding (SYNC_KV) - only on cold start or every 60s to save Worker CPU & KV reads
   if (
     env &&
     env.SYNC_KV &&
     typeof env.SYNC_KV.get === 'function' &&
-    (!store.hydrated || !loadedFromCache || now - (store.lastKvHydratedAt || 0) > 30000)
+    (!store.hydrated || !loadedFromCache || now - (store.lastKvHydratedAt || 0) > 60000)
   ) {
     try {
       const raw = await env.SYNC_KV.get('CINEMA_XXI_STORE', 'json');
@@ -352,7 +412,19 @@ async function persistEdgeStore(store: SyncStoreData, env: any, ctx: any): Promi
       // ignore
     }
 
-    if (env && env.SYNC_KV && typeof env.SYNC_KV.put === 'function') {
+    if (env?.DB || env?.SYNC_DB) {
+      await putD1StoreRow(env, payload);
+    }
+
+    // Throttle KV writes to max 1 per 90s per isolate so Cloudflare Free KV (1,000 writes/day) never overflows
+    const now = Date.now();
+    if (
+      env &&
+      env.SYNC_KV &&
+      typeof env.SYNC_KV.put === 'function' &&
+      now - (g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt || 0) >= 90000
+    ) {
+      g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt = now;
       try {
         await env.SYNC_KV.put('CINEMA_XXI_STORE', payload);
       } catch {

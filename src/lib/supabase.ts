@@ -2354,6 +2354,7 @@ export async function pushLocalInspectionsForOutletDate(
   outletId?: string,
   date?: string
 ): Promise<boolean> {
+  if (isWorkerRateLimited() && shouldSkipSupabaseCloud()) return false;
   const client = getSupabase();
   if (!client) return false;
 
@@ -2567,12 +2568,12 @@ export async function mergeRemoteInspectionsForDateToLocal(date: string): Promis
   }
 
   // Auto-heal lokal -> server untuk tanggal aktif jika ada ceklis di HP yang belum masuk __INSP_DATE_
-  if (Array.isArray(remoteList)) {
+  if (Array.isArray(remoteList) && !isWorkerRateLimited()) {
     const nowMs = Date.now();
     const missingForDate = finalList.filter((l) => {
       if (!l || !l.id || l.date !== date) return false;
       const lastAttempt = lastAutoPushedInspectionMap.get(l.id) || 0;
-      if (nowMs - lastAttempt < 15000) return false;
+      if (nowMs - lastAttempt < 60000) return false;
       const rem = remoteMap.get(l.id);
       if (!rem) return true;
       const locTs = (l as any).updatedAt ? new Date((l as any).updatedAt).getTime() : 0;
@@ -2753,7 +2754,7 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
   // Continuous Auto-Heal (Tanpa One-Shot Lock):
   // Setiap siklus sinkronisasi, periksa apakah ada Card Inspection lokal (3 hari terakhir)
   // yang belum masuk ke Server atau lebih baru di lokal dibanding Server.
-  if (Array.isArray(remoteInspections) && finalList.length > 0) {
+  if (Array.isArray(remoteInspections) && finalList.length > 0 && !isWorkerRateLimited()) {
     const nowMs = Date.now();
     const threeDaysAgo = new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const todayStr = new Date(nowMs).toISOString().slice(0, 10);
@@ -2763,7 +2764,7 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
       .filter((l) => {
         if (!l || !l.id || (l.date && l.date < minDateForMode)) return false;
         const lastAttempt = lastAutoPushedInspectionMap.get(l.id) || 0;
-        if (nowMs - lastAttempt < 15000) return false;
+        if (nowMs - lastAttempt < 60000) return false;
 
         const rem = remoteMap.get(l.id);
         if (!rem) return true;
@@ -4222,16 +4223,23 @@ let lastSalesPullNowMs = 0;
 
 export async function pullSalesNow(includeBaking = true): Promise<boolean> {
   if (inFlightSalesPull) return inFlightSalesPull;
+  if (isWorkerRateLimited() && shouldSkipSupabaseCloud()) {
+    return false;
+  }
   const now = Date.now();
-  if (now - lastSalesPullNowMs < 1500) {
+  if (now - lastSalesPullNowMs < 45000) {
     return false;
   }
   lastSalesPullNowMs = now;
 
   inFlightSalesPull = (async () => {
-    const prevBypass = forceBypassSupaMetaSkip;
-    forceBypassSupaMetaSkip = true;
     try {
+      const hasLocalSales = StorageService.getUserSalesOverrides().length > 0;
+      if (hasLocalSales) {
+        // Hemat kuota: cek 1 meta query ringan; download sales/baking hanya jika timestamp server berubah!
+        await pullAllRemoteToLocal(false);
+        return true;
+      }
       const tasks: Promise<boolean>[] = [mergeRemoteSalesToLocal(false)];
       if (includeBaking) {
         tasks.push(mergeRemoteBakingSalesToLocal());
@@ -4239,7 +4247,6 @@ export async function pullSalesNow(includeBaking = true): Promise<boolean> {
       const results = await Promise.allSettled(tasks);
       return results.some((r) => r.status === 'fulfilled' && r.value);
     } finally {
-      forceBypassSupaMetaSkip = prevBypass;
       inFlightSalesPull = null;
     }
   })();
@@ -4645,10 +4652,13 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       }
     }
 
-    // Jika pada saat buka pertama kali (atau forceFull) ada modul penting di server, pastikan ikut ter-pull
+    // Pada pembukaan pertama browser baru / localStorage kosong: hanya tarik modul yang belum tercatat di timestamp lokal atau datanya masih kosong
     const isInitialPullNow = !hasCompletedInitialPull || forceFull;
     if (isInitialPullNow) {
       const serverIds = new Set(metaRows.map((r: any) => String(r?.id || '')));
+      const isSalesEmpty = StorageService.getUserSalesOverrides().length === 0;
+      const isInspEmpty = StorageService.getInspections().length === 0;
+      const isOccManifestEmpty = !localStorage.getItem('cinema_xxi_occupancy_manifest');
       [
         '__SYSTEM_SYNC_DAILY_SALES__',
         '__SYSTEM_SYNC_OUTLETS__',
@@ -4665,14 +4675,23 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         '__SYSTEM_SYNC_FILM_GENRES__',
         '__SYSTEM_SYNC_TOILET_ASSETS__',
       ].forEach((syncId) => {
-        if (serverIds.has(syncId)) {
+        if (!serverIds.has(syncId)) return;
+        const missingTs = !lastSeenSyncTimestamps[syncId];
+        const missingCriticalLocal = syncId === '__SYSTEM_SYNC_DAILY_SALES__' && isSalesEmpty;
+        if (forceFull || missingTs || missingCriticalLocal) {
           changedIds.add(syncId);
         }
       });
-      if (serverIds.has('__SYSTEM_SYNC_INSPECTIONS__') || serverIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
+      if (
+        (serverIds.has('__SYSTEM_SYNC_INSPECTIONS__') ||
+          serverIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) &&
+        (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_INSPECTIONS__'] || isInspEmpty)
+      ) {
         changedIds.add('__SYSTEM_SYNC_INSPECTIONS__');
       }
-      changedIds.add('__SYSTEM_SYNC_OCCUPANCY__');
+      if (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_OCCUPANCY__'] || isOccManifestEmpty) {
+        changedIds.add('__SYSTEM_SYNC_OCCUPANCY__');
+      }
     }
 
     if (changedIds.size === 0) {
@@ -4971,39 +4990,20 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
         updated_at: getSeedTs('__SYSTEM_SYNC_LOST_FOUND__'),
       });
     }
-    const iotDevices = StorageService.getIotDevices(true);
-    const iotReadings = StorageService.getIotReadings();
-    if (iotDevices.length > 0 || iotReadings.length > 0) {
-      const byDevice = new Map<string, any[]>();
-      iotReadings.forEach((r) => {
-        const list = byDevice.get(r.deviceId) || [];
-        if (list.length < 30) {
-          list.push(r);
-          byDevice.set(r.deviceId, list);
-        }
-      });
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_IOT_MONITORING__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: [
-          ...iotDevices.map((d) => ({
-            id: `iotdev_${d.deviceId}`,
-            recordType: 'device',
-            updatedAt: d.updatedAt || '2026-01-01T00:00:00.000Z',
-            payload: d,
-          })),
-          ...Array.from(byDevice.entries()).map(([deviceId, list]) => ({
-            id: `iothist_${deviceId}`,
-            recordType: 'history',
-            deviceId,
-            updatedAt: list[0]?.recordedAt || '2026-01-01T00:00:00.000Z',
-            readings: list,
-          })),
-        ],
-        updated_at: getSeedTs('__SYSTEM_SYNC_IOT_MONITORING__'),
-      });
+    if (isWorkerRateLimited() && shouldSkipSupabaseCloud()) {
+      return;
     }
+    const LAST_SEED_KEY = 'cinema_xxi_last_seed_ms_v2';
+    try {
+      const lastSeedMs = Number(localStorage.getItem(LAST_SEED_KEY) || 0);
+      if (lastSeedMs > 0 && Date.now() - lastSeedMs < 12 * 60 * 60 * 1000) {
+        return;
+      }
+      localStorage.setItem(LAST_SEED_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
+
     const toiletAssets = StorageService.getToiletAssets();
     if (toiletAssets.length > 0) {
       batchRecords.push({
@@ -5088,7 +5088,7 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
                       outlet_id: outletId,
                       date: normDate,
                       rows,
-                      updated_at: new Date().toISOString(),
+                      updated_at: '2020-01-01T00:00:00.000Z',
                     });
                   }
                 } catch {
@@ -5355,10 +5355,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
   const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
 
-  // 1. Dorong antrean laporan lokal yang tertunda (inspeksi & semua menu), lalu tarik pembaruan terbaru dari server
+  // 1. Dorong antrean laporan lokal yang tertunda (inspeksi & semua menu), lalu tarik pembaruan terbaru secara diferensial
   flushPendingInspectionSyncs().catch(() => {});
   flushUniversalPendingUpserts().catch(() => {});
-  pullAllRemoteToLocal(true).finally(() => {
+  pullAllRemoteToLocal(false).finally(() => {
     seedInternalServerFromLocalDevice();
   });
 
@@ -5460,14 +5460,18 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     }
   }
 
-  // Mode Bebas Egress / 402: jalankan polling ringan 60 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
+  // Mode Bebas Egress / 402: jalankan polling meta super ringan 90 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
   if (shouldSkipSupabaseCloud()) {
     const intervalId = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+        !isWorkerRateLimited()
+      ) {
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 60000);
+    }, 90000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
