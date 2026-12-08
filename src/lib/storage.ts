@@ -45,6 +45,7 @@ import { MIGRATED_SALES_2025 } from './data/sales2025Data';
 import { MIGRATED_SALES_2026 } from './data/sales2026Data';
 import { MIGRATED_OCCUPANCY_RECORDS } from './data/migratedOccupancyData';
 import { resolveMigratedOutletId } from './data/aparExtraOutlets';
+import { scheduleLocalVaultBackup } from './localVault';
 
 const KEYS = {
   USER: 'cinema_xxi_current_user',
@@ -683,6 +684,7 @@ export const StorageService = {
       supabaseUrl: envSupabaseUrl,
       supabaseAnonKey: envSupabaseAnonKey,
       supabaseConnected: Boolean(envSupabaseUrl && envSupabaseAnonKey),
+      egressFreeMode: true,
       mistralApiKey: envMistralKey,
       ocrProvider: 'mistral',
       activeTheme: 'gold_dark',
@@ -3180,22 +3182,30 @@ export const StorageService = {
 
   // Broadcast & Sync (Coalesced per event type to prevent event storms & UI lag)
   broadcastChange(type: string) {
-    if (type === 'inspection' || type === 'all-reset') {
-      if (type === 'all-reset') {
+    if (type === 'inspection' || type === 'all-reset' || type === 'vault-restored') {
+      if (type === 'all-reset' || type === 'vault-restored') {
         cachedInspectionsList = null;
       }
+    }
+    if (type === 'vault-restored' || type === 'all-reset') {
+      cachedUserSalesOverrides = null;
     }
     if (
       type === 'occupancy' ||
       type === 'movies' ||
       type === 'genre-updated' ||
-      type === 'all-reset'
+      type === 'all-reset' ||
+      type === 'vault-restored'
     ) {
       cachedAllUploadedMovies = null;
-      if (type === 'genre-updated' || type === 'all-reset') {
+      if (type === 'genre-updated' || type === 'all-reset' || type === 'vault-restored') {
         cachedGenreRegistry = null;
         resolvedGenreMemo.clear();
       }
+    }
+
+    if (type !== 'auth' && type !== 'vault-restored' && type !== 'all-reset') {
+      scheduleLocalVaultBackup();
     }
 
     const existingTimer = pendingBroadcastTimers.get(type);

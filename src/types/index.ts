@@ -187,6 +187,7 @@ export interface SystemConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
   supabaseConnected: boolean;
+  egressFreeMode?: boolean;
   mistralApiKey: string;
   ocrProvider: 'gemini' | 'mistral';
   activeTheme: 'gold_dark' | 'fresh_light';

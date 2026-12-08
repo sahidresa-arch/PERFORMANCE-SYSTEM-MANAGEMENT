@@ -523,10 +523,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       const pushed = await m.pushLocalInspectionsForOutletDate(targetOutlet, selectedDate);
       await Promise.all([
         m.mergeRemoteInspectionsForDateToLocal(selectedDate),
-        m.mergeRemoteInspectionsToLocal(false),
+        m.mergeRemoteInspectionsToLocal(true),
         m.pullToiletAssetsNow(),
       ]);
-      await m.pullAllRemoteToLocal(true);
       reloadInspections();
       reloadToiletAssets();
       refreshPendingSyncCount();
@@ -536,7 +535,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         setTimeout(() => setStatusMessage(''), 4000);
       } else if (remCount > 0) {
         setErrorMessage(
-          `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik SINKRONKAN SHOW lagi.`
+          `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik Kirim Sekarang lagi.`
         );
       }
     } catch {
@@ -587,6 +586,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
+          if (m.isWorkerRateLimited()) return;
           if (StorageService.getPendingInspectionSyncIds().length > 0) {
             await m.flushPendingInspectionSyncs().catch(() => null);
             refreshPendingSyncCount();
@@ -604,6 +604,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (document.visibilityState !== 'visible') return;
       import('../../lib/supabase')
         .then(async (m) => {
+          if (m.isWorkerRateLimited()) return;
           await m.flushPendingInspectionSyncs().catch(() => null);
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
@@ -620,7 +621,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         .catch(() => {});
     };
 
-    const liveInterval = setInterval(runLiveInspectionSync, 5000);
+    const liveInterval = setInterval(runLiveInspectionSync, 45000);
 
     const handleStorageUpdate = (e: any) => {
       const isNativeStorageEvent = e instanceof StorageEvent;
@@ -931,7 +932,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     } else {
       setStatusMessage('');
       setErrorMessage(
-        `Show ${currentShow} tersimpan di HP (${savedRecord.time}), namun BELUM terkirim ke Server Pusat karena sinyal lemah/offline. Jangan langsung tutup halaman — pindah ke sinyal lebih stabil lalu klik "SINKRONKAN SHOW".`
+        `Show ${currentShow} tersimpan di HP (${savedRecord.time}), namun BELUM terkirim ke Server Pusat karena sinyal lemah/offline. Jangan langsung tutup halaman — pindah ke sinyal lebih stabil lalu klik tombol "Kirim Sekarang".`
       );
     }
   };
@@ -1523,18 +1524,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               <span>{driveConfigStatus.configured ? 'GOOGLE DRIVE AKTIF' : 'SETUP GOOGLE DRIVE'}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={handleManualInspectionSync}
-            disabled={isSyncingLive}
-            title="Sinkronkan Card Inspection Antar-Device Sekarang"
-            className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-extrabold transition cursor-pointer flex items-center space-x-1.5 shadow-2xs"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <RotateCcw className={`w-3.5 h-3.5 text-emerald-700 ${isSyncingLive ? 'animate-spin' : ''}`} />
-            <span>{isSyncingLive ? 'MENYINKRONKAN...' : 'SINKRONKAN SHOW'}</span>
-          </button>
 
           <div className="flex flex-wrap items-center p-1.5 rounded-2xl bg-slate-100/90 border border-slate-200 text-xs font-bold gap-1">
             <button

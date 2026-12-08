@@ -13,6 +13,12 @@ import {
   DailySectionSalesRecord,
 } from '../types';
 import { resolveMigratedOutletId } from './data/aparExtraOutlets';
+import {
+  queuePendingUpsert,
+  readPendingUpserts,
+  removePendingUpsertKeys,
+  scheduleLocalVaultBackup,
+} from './localVault';
 
 let supabaseInstance: SupabaseClient | null = null;
 let currentClientKey = '';
@@ -197,22 +203,119 @@ const DEVICE_CLIENT_ID = `dev_${Math.random().toString(36).slice(2, 10)}_${Date.
 let hybridClientInstance: SupabaseClient | null = null;
 let hybridClientKey = '';
 let quotaBackoffUntil = 0;
-let supabaseBillingBlockedUntil = 0;
+const SUPA_BLOCKED_UNTIL_KEY = 'cinema_xxi_supa_blocked_until_v1';
+const WORKER_429_UNTIL_KEY = 'cinema_xxi_worker_429_until_v1';
+
+let supabaseBillingBlockedUntil = (() => {
+  if (typeof window === 'undefined') return 0;
+  try {
+    return Number(localStorage.getItem(SUPA_BLOCKED_UNTIL_KEY) || 0) || 0;
+  } catch {
+    return 0;
+  }
+})();
+let workerGlobalRateLimitUntil = (() => {
+  if (typeof window === 'undefined') return 0;
+  try {
+    return Number(localStorage.getItem(WORKER_429_UNTIL_KEY) || 0) || 0;
+  } catch {
+    return 0;
+  }
+})();
 let lastSupabaseMetaPollAt = 0;
 let forceBypassSupaMetaSkip = false;
+
+export function isEgressFreeModeActive(): boolean {
+  try {
+    return StorageService.getConfig().egressFreeMode !== false;
+  } catch {
+    return true;
+  }
+}
 
 export function isSupabaseBillingRestricted(): boolean {
   return Date.now() < supabaseBillingBlockedUntil;
 }
 
-function markSupabaseBillingRestricted(): void {
-  supabaseBillingBlockedUntil = Date.now() + 5 * 60 * 1000;
+export function shouldSkipSupabaseCloud(): boolean {
+  return isEgressFreeModeActive() || isSupabaseBillingRestricted();
+}
+
+export function clearSupabaseBillingBlock(): void {
+  supabaseBillingBlockedUntil = 0;
   if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(SUPA_BLOCKED_UNTIL_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function markSupabaseBillingRestricted(): void {
+  // Block Supabase retries for 6 hours when HTTP 402 / egress quota hits so app never stalls on cloud egress
+  supabaseBillingBlockedUntil = Date.now() + 6 * 60 * 60 * 1000;
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(SUPA_BLOCKED_UNTIL_KEY, String(supabaseBillingBlockedUntil));
+    } catch {
+      // ignore
+    }
     try {
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-supabase-quota', {
           detail: { restricted: true, blockedUntil: supabaseBillingBlockedUntil },
         })
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function isWorkerRateLimited(): boolean {
+  return Date.now() < workerGlobalRateLimitUntil;
+}
+
+export function getWorkerRateLimitUntil(): number {
+  return workerGlobalRateLimitUntil;
+}
+
+function markWorkerRateLimited(origin?: string): void {
+  const until = Date.now() + 5 * 60 * 1000;
+  workerGlobalRateLimitUntil = until;
+  if (origin) {
+    workerEndpointBackoffUntil.set(origin, until);
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(WORKER_429_UNTIL_KEY, String(until));
+    } catch {
+      // ignore
+    }
+    try {
+      window.dispatchEvent(
+        new CustomEvent('cinema-xxi-worker-ratelimit', { detail: { limited: true, until } })
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function clearWorkerRateLimit(): void {
+  if (workerGlobalRateLimitUntil === 0) return;
+  workerGlobalRateLimitUntil = 0;
+  workerEndpointBackoffUntil.clear();
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(WORKER_429_UNTIL_KEY);
+    } catch {
+      // ignore
+    }
+    try {
+      window.dispatchEvent(
+        new CustomEvent('cinema-xxi-worker-ratelimit', { detail: { limited: false, until: 0 } })
       );
     } catch {
       // ignore
@@ -255,17 +358,12 @@ function getWorkerSyncEndpoints(
   };
   if (typeof window !== 'undefined') {
     const host = window.location?.hostname || '';
-    if (host.includes('bdv3.workers.dev')) {
-      if (host.includes('-v2.')) {
-        pushIfHealthy(LIVE_WORKER_ORIGINS[0]);
-      } else {
-        pushIfHealthy(LIVE_WORKER_ORIGINS[1]);
-      }
+    if (host.includes('bdv3.workers.dev') || host.includes('pages.dev')) {
+      // Single same-origin Worker request only — prevents doubling Cloudflare Worker invocations across v1/v2 on the same account
+      return endpoints;
     } else if (!isSeedMode) {
-      // Auto-Bridge AI Studio Preview (run.app / localhost) to Web Live Workers
-      // Safe mode: seedMode is excluded so AI Studio initial local seed never overwrites Web Live
+      // On AI Studio / localhost, bridge to primary Worker only (halves cross-origin Worker requests)
       pushIfHealthy(LIVE_WORKER_ORIGINS[0]);
-      pushIfHealthy(LIVE_WORKER_ORIGINS[1]);
     }
   }
   return endpoints;
@@ -371,6 +469,9 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
 }
 
 async function callInternalSyncQuery(payload: any): Promise<any> {
+  if (isWorkerRateLimited()) {
+    return null;
+  }
   const endpoints = getWorkerSyncEndpoints('query', false);
 
   const fetchOne = async (url: string) => {
@@ -381,6 +482,15 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15000),
       });
+      if (resp.status === 429) {
+        const origin = url.startsWith('http')
+          ? new URL(url).origin
+          : typeof window !== 'undefined'
+          ? window.location.origin
+          : undefined;
+        markWorkerRateLimited(origin);
+        return null;
+      }
       if (resp.status >= 500 && url.startsWith('http')) {
         try {
           workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
@@ -389,6 +499,7 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
         }
       }
       if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+        clearWorkerRateLimit();
         return await resp.json();
       }
     } catch {
@@ -443,7 +554,7 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
   return { data: Array.from(mergedMap.values()), error: null };
 }
 
-async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data: any }> {
+async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean; data: any }> {
   const endpoints = getWorkerSyncEndpoints('upsert', Boolean(payload?.seedMode));
 
   const postOne = async (url: string): Promise<{ ok: boolean; data: any }> => {
@@ -457,6 +568,15 @@ async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data
         setTimeout(() => resolve(null), 15000)
       );
       const resp = await Promise.race([fetchPromise, timeoutPromise]);
+      if (resp && resp.status === 429) {
+        const origin = url.startsWith('http')
+          ? new URL(url).origin
+          : typeof window !== 'undefined'
+          ? window.location.origin
+          : undefined;
+        markWorkerRateLimited(origin);
+        return { ok: false, data: null };
+      }
       if (resp && resp.status >= 500 && url.startsWith('http')) {
         try {
           workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
@@ -465,6 +585,7 @@ async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data
         }
       }
       if (resp && resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+        clearWorkerRateLimit();
         const json = await resp.json();
         return { ok: true, data: json.data };
       }
@@ -488,6 +609,75 @@ async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data
   }
 
   return { ok: primaryOk, data: primaryData };
+}
+
+async function callInternalSyncUpsert(payload: any): Promise<{ ok: boolean; data: any }> {
+  if (isWorkerRateLimited()) {
+    if (!payload?.seedMode && payload?.table && payload?.records) {
+      queuePendingUpsert(payload.table, payload.records);
+    }
+    return { ok: false, data: null };
+  }
+
+  const res = await sendInternalSyncUpsertDirect(payload);
+  if (!res.ok && !payload?.seedMode && payload?.table && payload?.records) {
+    queuePendingUpsert(payload.table, payload.records);
+  }
+  return res;
+}
+
+let isFlushingUniversalPending = false;
+export async function flushUniversalPendingUpserts(bypassRateLimit = false): Promise<{
+  flushed: number;
+  remaining: number;
+}> {
+  if (isFlushingUniversalPending) {
+    return { flushed: 0, remaining: readPendingUpserts().length };
+  }
+  const pending = readPendingUpserts();
+  if (pending.length === 0) return { flushed: 0, remaining: 0 };
+  if (!bypassRateLimit && isWorkerRateLimited()) {
+    return { flushed: 0, remaining: pending.length };
+  }
+
+  isFlushingUniversalPending = true;
+  if (bypassRateLimit) {
+    clearWorkerRateLimit();
+  }
+  try {
+    // Group pending records by table to minimize Worker HTTP calls
+    const byTable = new Map<string, typeof pending>();
+    for (const item of pending) {
+      const list = byTable.get(item.table) || [];
+      list.push(item);
+      byTable.set(item.table, list);
+    }
+
+    const succeededKeys: string[] = [];
+    for (const [table, items] of byTable.entries()) {
+      const res = await sendInternalSyncUpsertDirect({
+        table,
+        records: items.map((it) => it.record),
+        clientId: DEVICE_CLIENT_ID,
+        returnFull: false,
+      });
+      if (res.ok) {
+        items.forEach((it) => succeededKeys.push(it.key));
+      } else {
+        break; // Stop if Worker still offline/429
+      }
+    }
+
+    if (succeededKeys.length > 0) {
+      removePendingUpsertKeys(succeededKeys);
+    }
+    return {
+      flushed: succeededKeys.length,
+      remaining: readPendingUpserts().length,
+    };
+  } finally {
+    isFlushingUniversalPending = false;
+  }
 }
 
 function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseClient | null) {
@@ -529,8 +719,8 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
 
     const fetchSupa = async () => {
       if (!rawSupabase) return null;
-      // Stop hammering Supabase Cloud for 5 minutes when billing/egress quota (HTTP 402) is active
-      if (Date.now() < supabaseBillingBlockedUntil) {
+      // Mode Bebas Egress / 402 Circuit Breaker: lewati query Supabase agar tidak tergantung kuota egress
+      if (shouldSkipSupabaseCloud()) {
         return null;
       }
       // Only honor general circuit-breaker backoff if Internal Server has warm data; on Static Workers or per-date inspection pulls, still query Supabase
@@ -707,12 +897,12 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
         if (!rawSupabase) {
           return { data: null, error: null, cloudSynced: false, billingRestricted: false };
         }
-        if (Date.now() < supabaseBillingBlockedUntil) {
+        if (shouldSkipSupabaseCloud()) {
           return {
             data: null,
-            error: { status: 402, message: 'exceed_egress_quota' },
+            error: null,
             cloudSynced: false,
-            billingRestricted: true,
+            billingRestricted: isSupabaseBillingRestricted(),
           };
         }
         try {
@@ -968,6 +1158,7 @@ export async function testSupabaseConnection(
 
     // Jika tabel ada dan tidak ada error
     if (!salesError) {
+      clearSupabaseBillingBlock();
       return {
         connected: true,
         message: 'Berhasil terhubung ke Supabase! Tabel database cinema_sales siap digunakan.',
@@ -1694,12 +1885,7 @@ export async function mergeRemoteOccupancyToLocal(
           localStorage.setItem(key1, newRaw);
           localStorage.setItem(key2, newRaw);
         } catch {
-          try {
-            localStorage.removeItem('cinema_xxi_daily_sales');
-            localStorage.setItem(key1, newRaw);
-          } catch {
-            // in-memory cache still holds rows
-          }
+          // Jangan hapus cinema_xxi_daily_sales saat kuota penuh — cache in-memory & IndexedDB tetap menyimpan
         }
         if (!manLoaded) {
           manLoaded = true;
@@ -4406,15 +4592,18 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = 4000;
+const MIN_PULL_COOLDOWN_MS = 45000;
 
 export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   const client = getSupabase();
   if (!client || isPullInFlight) return;
+  if (!forceFull && isWorkerRateLimited() && shouldSkipSupabaseCloud()) {
+    return;
+  }
 
   const nowMs = Date.now();
   if (!forceFull && hasCompletedInitialPull && nowMs - lastDeltaPullMs < MIN_PULL_COOLDOWN_MS) {
-    // Cooldown aktif: cegah spam HTTP saat klik pindah-pindah menu / tab focus (Realtime WebSocket sudah aktif)
+    // Cooldown aktif: cegah spam HTTP saat klik pindah-pindah menu / tab focus
     return;
   }
 
@@ -4472,10 +4661,8 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         '__SYSTEM_SYNC_LOST_FOUND__',
         '__SYSTEM_SYNC_BOPO__',
         '__SYSTEM_SYNC_ADMINISTRATION__',
-        '__SYSTEM_SYNC_WAREHOUSE__',
         '__SYSTEM_SYNC_USERS__',
         '__SYSTEM_SYNC_FILM_GENRES__',
-        '__SYSTEM_SYNC_IOT_MONITORING__',
         '__SYSTEM_SYNC_TOILET_ASSETS__',
       ].forEach((syncId) => {
         if (serverIds.has(syncId)) {
@@ -4506,10 +4693,8 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       '__SYSTEM_SYNC_ADMINISTRATION__',
       '__SYSTEM_SYNC_BOPO__',
       '__SYSTEM_SYNC_LOST_FOUND__',
-      '__SYSTEM_SYNC_WAREHOUSE__',
       '__SYSTEM_SYNC_MAINTENANCE__',
       '__SYSTEM_SYNC_DAILY_QUOTES__',
-      '__SYSTEM_SYNC_IOT_MONITORING__',
       '__SYSTEM_SYNC_TOILET_ASSETS__',
     ].filter((id) => changedIds.has(id));
 
@@ -4567,6 +4752,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
 
     if (tasks.length > 0) {
       await Promise.allSettled(tasks);
+      scheduleLocalVaultBackup();
     }
 
     hasCompletedInitialPull = true;
@@ -5169,8 +5355,9 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
   const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
 
-  // 1. Dorong antrean laporan inspeksi lokal yang tertunda, lalu tarik pembaruan terbaru dari server/cloud
+  // 1. Dorong antrean laporan lokal yang tertunda (inspeksi & semua menu), lalu tarik pembaruan terbaru dari server
   flushPendingInspectionSyncs().catch(() => {});
+  flushUniversalPendingUpserts().catch(() => {});
   pullAllRemoteToLocal(true).finally(() => {
     seedInternalServerFromLocalDevice();
   });
@@ -5178,11 +5365,14 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') {
       flushPendingInspectionSyncs().catch(() => {});
+      flushUniversalPendingUpserts().catch(() => {});
       pullAllRemoteToLocal(false);
     }
   };
   const handleOnline = () => {
+    clearWorkerRateLimit();
     flushPendingInspectionSyncs().catch(() => {});
+    flushUniversalPendingUpserts(true).catch(() => {});
     pullAllRemoteToLocal(false);
   };
   document.addEventListener('visibilitychange', handleVisibility);
@@ -5204,12 +5394,7 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
       localStorage.setItem(key1, serialized);
       localStorage.setItem(key2, serialized);
     } catch {
-      try {
-        localStorage.removeItem('cinema_xxi_daily_sales');
-        localStorage.setItem(key1, serialized);
-      } catch {
-        // in-memory cache still holds rows
-      }
+      // Jangan hapus cinema_xxi_daily_sales — simpan di memory & IndexedDB Vault
     }
     try {
       const manRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
@@ -5233,20 +5418,23 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     StorageService.broadcastChange('movies');
   };
 
-  // 2. Internal Server Sync Engine Real-Time Stream (SSE: 0 Kuota Egress, Tetap Aktif Saat HTTP 402)
+  // 2. Internal Server Sync Engine Real-Time Stream (Hanya pada Express/Node; skip di Workers/Pages agar tidak membuang kuota request harian)
   let eventSource: EventSource | null = null;
-  try {
-    eventSource = new EventSource('/api/sync/stream');
-    eventSource.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (!msg) return;
-        if (msg.type === 'CONNECTED' && msg.mode === 'edge-serverless') {
-          // On Cloudflare Pages serverless functions, close SSE stream after handshake and use lightweight Edge Query polling
-          eventSource?.close();
-          eventSource = null;
-          return;
-        }
+  const hostName = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
+  const isEdgeStaticHost =
+    hostName.includes('workers.dev') || hostName.includes('pages.dev');
+  if (!isEdgeStaticHost) {
+    try {
+      eventSource = new EventSource('/api/sync/stream');
+      eventSource.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (!msg) return;
+          if (msg.type === 'CONNECTED' && msg.mode === 'edge-serverless') {
+            eventSource?.close();
+            eventSource = null;
+            return;
+          }
         if (msg.type !== 'ROW_UPDATED') return;
         if (msg.clientId && msg.clientId === DEVICE_CLIENT_ID) return;
 
@@ -5264,11 +5452,34 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
           applyRealtimeOccupancyUpdate(msg.outlet_id, msg.date, msg.rows, msg.updated_at);
         }
       } catch {
-        // ignore parse errors
+          // ignore parse errors
+        }
+      };
+    } catch {
+      // ignore SSE init errors
+    }
+  }
+
+  // Mode Bebas Egress / 402: jalankan polling ringan 60 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
+  if (shouldSkipSupabaseCloud()) {
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        flushUniversalPendingUpserts().catch(() => {});
+        pullAllRemoteToLocal(false);
       }
+    }, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {
+          // ignore
+        }
+      }
+      clearInterval(intervalId);
     };
-  } catch {
-    // ignore SSE init errors
   }
 
   // 3. Supabase Realtime Postgres Changes pada TABEL ASLI (schema public, bukan VIEW) + filter outlet_id
@@ -5407,12 +5618,13 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         }
       });
 
-    // Heartbeat delta check ringan (~400B) setiap 5 detik HANYA saat tab aktif/terlihat (berfungsi otomatis saat HTTP 402 / edge-serverless)
+    // Heartbeat delta check ringan (~400B) setiap 60 detik HANYA saat tab aktif/terlihat (hemat kuota Cloudflare Workers & Supabase)
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
+        flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 5000);
+    }, 60000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -5435,9 +5647,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     console.warn('Realtime subscription error:', e);
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
+        flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 5000);
+    }, 60000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);

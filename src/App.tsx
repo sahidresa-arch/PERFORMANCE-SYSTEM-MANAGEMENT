@@ -2,6 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User } from './types';
 import { StorageService } from './lib/storage';
+import {
+  restoreLocalVaultIfEmpty,
+  scheduleLocalVaultBackup,
+  getPendingUpsertCount,
+} from './lib/localVault';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { LoginView } from './components/auth/LoginView';
@@ -27,8 +32,6 @@ import { CashierLeaderboard } from './components/sdm/CashierLeaderboard';
 import { CashierBeverageCategoryView } from './components/sdm/CashierBeverageCategoryView';
 import { MaintenanceScheduleView } from './components/maintenance/MaintenanceScheduleView';
 import { GoogleReviewView } from './components/reviews/GoogleReviewView';
-import { MonitoringSuhuView } from './components/iot/MonitoringSuhuView';
-import { StockOpnameView } from './components/stock/StockOpnameView';
 import { SettingsModal } from './components/settings/SettingsModal';
 
 function getTodayDateString(): string {
@@ -136,13 +139,55 @@ export default function App() {
     };
   }, [currentUser?.role]);
 
-  // Safe initialization
+  // Safe initialization + Anti-Blank IndexedDB Vault Restore + Auto-Flush Pending Queue
   useEffect(() => {
     try {
       localStorage.setItem('cinema_xxi_clean_v1', 'true');
     } catch {
       // ignore
     }
+
+    let cancelled = false;
+    restoreLocalVaultIfEmpty()
+      .then((restored) => {
+        if (!cancelled && restored) {
+          StorageService.broadcastChange('vault-restored');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          scheduleLocalVaultBackup();
+        }
+      });
+
+    const tryFlushOfflineQueue = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (getPendingUpsertCount() === 0) return;
+      import('./lib/supabase')
+        .then((m) => {
+          if (!m.isWorkerRateLimited()) {
+            return m.flushUniversalPendingUpserts(false);
+          }
+          return null;
+        })
+        .catch(() => {});
+    };
+
+    const queueTimer = setInterval(tryFlushOfflineQueue, 60000);
+    const onOnlineOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        tryFlushOfflineQueue();
+      }
+    };
+    window.addEventListener('online', onOnlineOrVisible);
+    document.addEventListener('visibilitychange', onOnlineOrVisible);
+
+    return () => {
+      cancelled = true;
+      clearInterval(queueTimer);
+      window.removeEventListener('online', onOnlineOrVisible);
+      document.removeEventListener('visibilitychange', onOnlineOrVisible);
+    };
   }, []);
 
   const [, setGlobalSyncTick] = useState(0);
@@ -441,17 +486,6 @@ export default function App() {
                 />
               )}
 
-              {/* Stock & Opname Submenus */}
-              {activeMenu.startsWith('stock_') && isMenuAllowedForUser(currentUser, activeMenu) && (
-                <StockOpnameView
-                  currentUser={currentUser}
-                  activeMenu={activeMenu}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  onNavigate={handleMenuChange}
-                />
-              )}
-
               {/* HC Area Submenus */}
               {activeMenu === 'hc_employees' && isMenuAllowedForUser(currentUser, 'hc_employees') && (
                 <EmployeesView
@@ -472,13 +506,6 @@ export default function App() {
                 <MaintenanceScheduleView
                   currentUser={currentUser}
                   activeMenu={activeMenu}
-                />
-              )}
-
-              {activeMenu === 'iot_monitoring' && isMenuAllowedForUser(currentUser, 'iot_monitoring') && (
-                <MonitoringSuhuView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
                 />
               )}
 

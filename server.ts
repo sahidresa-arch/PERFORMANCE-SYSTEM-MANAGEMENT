@@ -286,7 +286,7 @@ let isLiveBridgePulling = false;
 async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void> {
   const now = Date.now();
   const lastAt = targetedLikePullAt.get(prefixPattern) || 0;
-  if (now - lastAt < 4000) return;
+  if (now - lastAt < 30000) return;
   targetedLikePullAt.set(prefixPattern, now);
 
   const activeEndpoints = LIVE_WORKER_ENDPOINTS.filter(
@@ -295,53 +295,56 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
   if (activeEndpoints.length === 0) return;
 
   let changed = false;
-  await Promise.allSettled(
-    activeEndpoints.map(async (endpoint) => {
-      try {
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            table: 'cinema_sales',
-            columns: '*',
-            likeFilter: { col: 'id', pattern: prefixPattern },
-          }),
-          signal: AbortSignal.timeout(6000),
-        });
-        if (resp.status >= 500) {
-          workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
-          return;
-        }
-        if (!resp.ok || !(resp.headers.get('content-type') || '').includes('application/json')) {
-          return;
-        }
-        const json: any = await resp.json();
-        const rows = Array.isArray(json?.data) ? json.data : [];
-        for (const incRow of rows) {
-          if (!incRow || !incRow.id) continue;
-          const id = String(incRow.id);
-          const existing = syncStore.cinema_sales[id];
-          if (!existing) {
-            syncStore.cinema_sales[id] = incRow;
+  for (const endpoint of activeEndpoints) {
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          table: 'cinema_sales',
+          columns: '*',
+          likeFilter: { col: 'id', pattern: prefixPattern },
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (resp.status === 429) {
+        workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+        continue;
+      }
+      if (resp.status >= 500) {
+        workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
+        continue;
+      }
+      if (!resp.ok || !(resp.headers.get('content-type') || '').includes('application/json')) {
+        continue;
+      }
+      const json: any = await resp.json();
+      const rows = Array.isArray(json?.data) ? json.data : [];
+      for (const incRow of rows) {
+        if (!incRow || !incRow.id) continue;
+        const id = String(incRow.id);
+        const existing = syncStore.cinema_sales[id];
+        if (!existing) {
+          syncStore.cinema_sales[id] = incRow;
+          changed = true;
+        } else {
+          const prevLen = Array.isArray(existing.shows) ? existing.shows.length : 0;
+          const prevTs = existing.updated_at;
+          const merged = isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
+            ? smartMergeSalesRow(existing, incRow)
+            : smartMergeSalesRow(incRow, existing);
+          syncStore.cinema_sales[id] = merged;
+          const nextLen = Array.isArray(merged?.shows) ? merged.shows.length : 0;
+          if (nextLen !== prevLen || merged?.updated_at !== prevTs) {
             changed = true;
-          } else {
-            const prevLen = Array.isArray(existing.shows) ? existing.shows.length : 0;
-            const prevTs = existing.updated_at;
-            const merged = isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
-              ? smartMergeSalesRow(existing, incRow)
-              : smartMergeSalesRow(incRow, existing);
-            syncStore.cinema_sales[id] = merged;
-            const nextLen = Array.isArray(merged?.shows) ? merged.shows.length : 0;
-            if (nextLen !== prevLen || merged?.updated_at !== prevTs) {
-              changed = true;
-            }
           }
         }
-      } catch {
-        // ignore
       }
-    })
-  );
+      break;
+    } catch {
+      // try next fallback endpoint
+    }
+  }
 
   if (changed) {
     scheduleSaveStoreToDisk();
@@ -350,7 +353,7 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
 
 async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
   const now = Date.now();
-  if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < 15000)) {
+  if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < 120000)) {
     return;
   }
   isLiveBridgePulling = true;
@@ -379,7 +382,9 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
           }),
         ]);
 
-        if (salesResp.status >= 500 || occResp.status >= 500) {
+        if (salesResp.status === 429 || occResp.status === 429) {
+          workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+        } else if (salesResp.status >= 500 || occResp.status >= 500) {
           workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
         }
 
@@ -481,6 +486,9 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
             }
           }
         }
+        if (salesResp.ok || occResp.ok) {
+          break;
+        }
       } catch {
         // ignore transient fetch errors
       }
@@ -507,8 +515,11 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
   let changed = false;
   let workerHits = 0;
 
-  const settled = await Promise.allSettled(
-    LIVE_WORKER_ENDPOINTS.map(async (endpoint) => {
+  const activeEndpoints = LIVE_WORKER_ENDPOINTS.filter(
+    (endpoint) => Date.now() >= (workerEndpointBackoffUntil.get(endpoint) || 0)
+  );
+  for (const endpoint of activeEndpoints) {
+    try {
       const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -519,40 +530,43 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
         }),
         signal: AbortSignal.timeout(5500),
       });
-      if (!resp.ok) return [];
+      if (resp.status === 429) {
+        workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+        continue;
+      }
+      if (!resp.ok) continue;
       const ct = resp.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) return [];
+      if (!ct.includes('application/json')) continue;
       const json: any = await resp.json();
-      return Array.isArray(json?.data) ? json.data : [];
-    })
-  );
-
-  for (const res of settled) {
-    if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
-    if (res.value.length > 0) workerHits += 1;
-    for (const incRow of res.value) {
-      if (!incRow || !incRow.id) continue;
-      const id = String(incRow.id);
-      const existing = syncStore.cinema_sales[id];
-      if (!existing) {
-        syncStore.cinema_sales[id] = incRow;
-        changed = true;
-      } else {
-        const prevSerializedLen = Array.isArray(existing.shows) ? existing.shows.length : 0;
-        const prevTs = existing.updated_at;
-        const merged = isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
-          ? smartMergeSalesRow(existing, incRow)
-          : smartMergeSalesRow(incRow, existing);
-        syncStore.cinema_sales[id] = merged;
-        const nextLen = Array.isArray(merged?.shows) ? merged.shows.length : 0;
-        if (
-          nextLen !== prevSerializedLen ||
-          merged?.updated_at !== prevTs ||
-          JSON.stringify(merged?.shows || []) !== JSON.stringify(existing.shows || [])
-        ) {
+      const rows = Array.isArray(json?.data) ? json.data : [];
+      if (rows.length > 0) workerHits += 1;
+      for (const incRow of rows) {
+        if (!incRow || !incRow.id) continue;
+        const id = String(incRow.id);
+        const existing = syncStore.cinema_sales[id];
+        if (!existing) {
+          syncStore.cinema_sales[id] = incRow;
           changed = true;
+        } else {
+          const prevSerializedLen = Array.isArray(existing.shows) ? existing.shows.length : 0;
+          const prevTs = existing.updated_at;
+          const merged = isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
+            ? smartMergeSalesRow(existing, incRow)
+            : smartMergeSalesRow(incRow, existing);
+          syncStore.cinema_sales[id] = merged;
+          const nextLen = Array.isArray(merged?.shows) ? merged.shows.length : 0;
+          if (
+            nextLen !== prevSerializedLen ||
+            merged?.updated_at !== prevTs ||
+            JSON.stringify(merged?.shows || []) !== JSON.stringify(existing.shows || [])
+          ) {
+            changed = true;
+          }
         }
       }
+      break;
+    } catch {
+      // try next endpoint
     }
   }
 

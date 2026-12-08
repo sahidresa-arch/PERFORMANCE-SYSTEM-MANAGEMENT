@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { StorageService } from '../../lib/storage';
 import {
   testSupabaseConnection,
   uploadAllLocalToSupabase,
+  flushUniversalPendingUpserts,
+  isWorkerRateLimited,
   SUPABASE_SQL_SCHEMA,
 } from '../../lib/supabase';
+import {
+  getPendingUpsertCount,
+  scheduleLocalVaultBackup,
+} from '../../lib/localVault';
 import { MistralService } from '../../lib/mistral';
 import {
   Database,
@@ -14,6 +20,7 @@ import {
   Globe,
   RotateCcw,
   Download,
+  Upload,
   Cpu,
   UploadCloud,
   Copy,
@@ -21,6 +28,7 @@ import {
   ChevronUp,
   KeyRound,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface SettingsModalProps {
@@ -36,6 +44,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [supabaseUrl, setSupabaseUrl] = useState(currentConfig.supabaseUrl || '');
   const [supabaseAnonKey, setSupabaseAnonKey] = useState(currentConfig.supabaseAnonKey || '');
+  const [egressFreeMode, setEgressFreeMode] = useState<boolean>(
+    currentConfig.egressFreeMode !== false
+  );
   const [mistralKey, setMistralKey] = useState(currentConfig.mistralApiKey || '');
   const [ocrProvider, setOcrProvider] = useState<'gemini' | 'mistral'>(
     currentConfig.ocrProvider || 'gemini'
@@ -50,29 +61,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isUploadingSupabase, setIsUploadingSupabase] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
 
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(() =>
+    getPendingUpsertCount()
+  );
+  const [isFlushingQueue, setIsFlushingQueue] = useState(false);
+  const [queueFlushStatus, setQueueFlushStatus] = useState<string | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [showSqlSchema, setShowSqlSchema] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [internalSyncInfo, setInternalSyncInfo] = useState<{
-    online: boolean;
-    connectedDevices: number;
-    salesKeys: number;
-  } | null>(null);
 
   React.useEffect(() => {
     if (!isOpen) return;
-    fetch('/api/sync/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d && d.online) {
-          setInternalSyncInfo({
-            online: true,
-            connectedDevices: d.connectedDevices || 1,
-            salesKeys: d.salesKeys || 0,
-          });
-        }
-      })
-      .catch(() => {});
+    setPendingQueueCount(getPendingUpsertCount());
+    const handleQueueChange = () => setPendingQueueCount(getPendingUpsertCount());
+    window.addEventListener('cinema-xxi-pending-sync-changed', handleQueueChange);
+    return () => {
+      window.removeEventListener('cinema-xxi-pending-sync-changed', handleQueueChange);
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -150,11 +158,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTimeout(() => setCopiedSql(false), 2000);
   };
 
+  const handleFlushPendingQueue = async () => {
+    setIsFlushingQueue(true);
+    setQueueFlushStatus('Mengirim antrean data lokal ke server...');
+    try {
+      const res = await flushUniversalPendingUpserts(true);
+      setPendingQueueCount(res.remaining);
+      if (res.flushed > 0 && res.remaining === 0) {
+        setQueueFlushStatus(
+          `Berhasil mengirim seluruh ${res.flushed} data antrean ke server pusat.`
+        );
+      } else if (res.flushed > 0) {
+        setQueueFlushStatus(
+          `${res.flushed} data terkirim, ${res.remaining} data menunggu antrean berikutnya.`
+        );
+      } else if (isWorkerRateLimited()) {
+        setQueueFlushStatus(
+          'Server Cloudflare masih dalam masa jeda kuota sementara. Data tetap aman di perangkat dan akan otomatis terkirim saat kuota aktif kembali.'
+        );
+      } else {
+        setQueueFlushStatus('Tidak ada antrean yang perlu dikirim atau koneksi sedang terputus.');
+      }
+    } catch {
+      setQueueFlushStatus('Gagal mengirim antrean saat ini. Data tetap aman tersimpan di perangkat.');
+    } finally {
+      setIsFlushingQueue(false);
+    }
+  };
+
   const handleSave = () => {
     StorageService.saveConfig({
       supabaseUrl,
       supabaseAnonKey,
       supabaseConnected: Boolean(supabaseUrl && supabaseAnonKey),
+      egressFreeMode,
       mistralApiKey: mistralKey,
       ocrProvider,
     });
@@ -173,22 +210,212 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleExportBackup = () => {
+    const occupancyEntries: Array<{ outletId: string; date: string; data: any[] }> = [];
+    try {
+      const seenKeys = new Set<string>();
+      const manifestRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
+      if (manifestRaw) {
+        const manifest = JSON.parse(manifestRaw);
+        Object.values(manifest).forEach((entry: any) => {
+          if (entry && entry.outletId && entry.date && Array.isArray(entry.data)) {
+            const k = `${entry.outletId}_${entry.date}`;
+            if (!seenKeys.has(k)) {
+              seenKeys.add(k);
+              occupancyEntries.push({
+                outletId: entry.outletId,
+                date: entry.date,
+                data: entry.data,
+              });
+            }
+          }
+        });
+      }
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith('cinema_xxi_occupancy_records_')) continue;
+        const suffix = key.replace('cinema_xxi_occupancy_records_', '');
+        const match = suffix.match(/^(.+)_(\d{4}-\d{2}-\d{2})$/);
+        if (!match) continue;
+        const [, outletId, date] = match;
+        const k = `${outletId}_${date}`;
+        if (seenKeys.has(k)) continue;
+        try {
+          const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            seenKeys.add(k);
+            occupancyEntries.push({ outletId, date, data: parsed });
+          }
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    } catch {
+      // ignore occupancy scan errors
+    }
+
     const data = {
-      sales: StorageService.getDailySales(),
+      version: 2,
+      sales: StorageService.getUserSalesOverrides(),
       baking: StorageService.getBakingSales(),
       inspections: StorageService.getInspections(),
+      occupancyEntries,
       movies: StorageService.getMovieHistory(),
       outlets: StorageService.getOutlets(),
       areas: StorageService.getAreas(),
+      users: StorageService.getUsersList(),
+      employees: StorageService.getEmployees(),
+      employeeKpis: StorageService.getEmployeeKpis(),
+      maintenance: StorageService.getMaintenanceRecords(),
+      lostFound: StorageService.getLostAndFoundRecords(),
+      bopo: StorageService.getBopoRecords(),
+      administration: StorageService.getOutletAdministrations(),
+      cashierPerformance: StorageService.getCashierDailyPerformanceAll(),
+      cashierProducts: StorageService.getCashierMonthlyProductsAll(),
+      sectionSales: StorageService.getDailySectionSalesAll(),
+      toiletAssets: StorageService.getToiletAssets(),
+      dailyQuotes: StorageService.getDailyQuotes(true),
       exportedAt: new Date().toISOString(),
     };
-    const jsonStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data, null, 2));
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', jsonStr);
-    link.setAttribute('download', `cinema_xxi_backup_${Date.now()}.json`);
+    link.setAttribute('href', url);
+    link.setAttribute('download', `cinema_xxi_backup_${new Date().toISOString().slice(0, 10)}.json`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setBackupStatus('Backup JSON lengkap seluruh menu berhasil diunduh.');
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object') {
+        setBackupStatus('Format file backup JSON tidak valid.');
+        return;
+      }
+
+      let importedCount = 0;
+
+      if (Array.isArray(parsed.areas)) {
+        parsed.areas.forEach((a: any) => a?.id && StorageService.saveArea(a));
+        importedCount += parsed.areas.length;
+      }
+      if (Array.isArray(parsed.outlets)) {
+        parsed.outlets.forEach((o: any) => o?.id && StorageService.saveOutlet(o));
+        importedCount += parsed.outlets.length;
+      }
+      if (Array.isArray(parsed.users)) {
+        parsed.users.forEach((u: any) => u?.id && StorageService.saveUser(u));
+        importedCount += parsed.users.length;
+      }
+      if (Array.isArray(parsed.sales) && parsed.sales.length > 0) {
+        StorageService.saveMergedSalesOverrides(parsed.sales);
+        importedCount += parsed.sales.length;
+      }
+      if (Array.isArray(parsed.baking)) {
+        parsed.baking.forEach((b: any) => b?.outletId && StorageService.saveBakingSale(b));
+        importedCount += parsed.baking.length;
+      }
+      if (Array.isArray(parsed.inspections) && parsed.inspections.length > 0) {
+        const current = StorageService.getInspections();
+        StorageService.saveMergedInspectionsList([...current, ...parsed.inspections]);
+        importedCount += parsed.inspections.length;
+      }
+      if (Array.isArray(parsed.occupancyEntries)) {
+        parsed.occupancyEntries.forEach((occ: any) => {
+          if (occ?.outletId && occ?.date && Array.isArray(occ?.data)) {
+            StorageService.saveOccupancyRecord(occ.outletId, occ.date, occ.data);
+            importedCount += 1;
+          }
+        });
+      }
+      if (Array.isArray(parsed.movies)) {
+        parsed.movies.forEach((m: any) => m?.id && StorageService.saveMovieHistory(m));
+        importedCount += parsed.movies.length;
+      }
+      if (Array.isArray(parsed.employees)) {
+        parsed.employees.forEach((emp: any) => emp?.id && StorageService.saveEmployee(emp));
+        importedCount += parsed.employees.length;
+      }
+      if (Array.isArray(parsed.employeeKpis) && parsed.employeeKpis.length > 0) {
+        const existingKpis = StorageService.getEmployeeKpis();
+        const kpiMap = new Map<string, any>();
+        existingKpis.forEach((k: any) => k?.id && kpiMap.set(k.id, k));
+        parsed.employeeKpis.forEach((k: any) => k?.id && kpiMap.set(k.id, k));
+        StorageService.saveEmployeeKpis(Array.from(kpiMap.values()));
+        importedCount += parsed.employeeKpis.length;
+      }
+      if (Array.isArray(parsed.maintenance)) {
+        parsed.maintenance.forEach((m: any) => m?.outletId && StorageService.saveMaintenanceRecord(m));
+        importedCount += parsed.maintenance.length;
+      }
+      if (Array.isArray(parsed.lostFound)) {
+        parsed.lostFound.forEach((lf: any) => lf?.id && StorageService.saveLostAndFoundRecord(lf));
+        importedCount += parsed.lostFound.length;
+      }
+      if (Array.isArray(parsed.bopo)) {
+        parsed.bopo.forEach((b: any) => b?.outletId && StorageService.saveBopoRecord(b));
+        importedCount += parsed.bopo.length;
+      }
+      if (Array.isArray(parsed.administration)) {
+        parsed.administration.forEach(
+          (adm: any) => adm?.outletId && StorageService.saveOutletAdministrationRecord(adm)
+        );
+        importedCount += parsed.administration.length;
+      }
+      if (Array.isArray(parsed.cashierPerformance)) {
+        parsed.cashierPerformance.forEach(
+          (cp: any) => cp?.outletId && StorageService.saveCashierDailyPerformance(cp)
+        );
+        importedCount += parsed.cashierPerformance.length;
+      }
+      if (Array.isArray(parsed.cashierProducts)) {
+        parsed.cashierProducts.forEach(
+          (cp: any) => cp?.outletId && StorageService.saveCashierMonthlyProducts(cp)
+        );
+        importedCount += parsed.cashierProducts.length;
+      }
+      if (Array.isArray(parsed.sectionSales)) {
+        parsed.sectionSales.forEach(
+          (ss: any) => ss?.outletId && StorageService.saveDailySectionSales(ss)
+        );
+        importedCount += parsed.sectionSales.length;
+      }
+      if (Array.isArray(parsed.toiletAssets)) {
+        parsed.toiletAssets.forEach((ta: any) => {
+          if (ta?.outletId && ta?.pria) {
+            StorageService.saveToiletAssetSide(ta.outletId, 'Pria', ta.pria);
+          }
+          if (ta?.outletId && ta?.wanita) {
+            StorageService.saveToiletAssetSide(ta.outletId, 'Wanita', ta.wanita);
+          }
+        });
+        importedCount += parsed.toiletAssets.length;
+      }
+      if (Array.isArray(parsed.dailyQuotes)) {
+        parsed.dailyQuotes.forEach((dq: any) => {
+          if (dq?.outletId && dq?.date) {
+            StorageService.saveDailyQuoteResponse(dq);
+          }
+        });
+        importedCount += parsed.dailyQuotes.length;
+      }
+
+      StorageService.broadcastChange('vault-restored');
+      scheduleLocalVaultBackup();
+      setBackupStatus(
+        `Berhasil menggabungkan ${importedCount} entri backup JSON ke perangkat ini.`
+      );
+    } catch {
+      setBackupStatus('Gagal membaca file backup JSON. Pastikan file berasal dari Export Backup.');
+    }
   };
 
   return (
@@ -219,22 +446,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Content */}
         <div className="p-6 space-y-5 overflow-y-auto text-xs flex-1">
-          {/* Section 0: Internal Server Sync Engine + Hybrid Offline-First */}
-          <div className="p-4 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="font-extrabold text-sm text-indigo-950 flex items-center space-x-2">
-                <Globe className="w-4 h-4 text-indigo-700" />
-                <span>Internal Server Sync Engine + Hybrid Offline-First</span>
-              </span>
-              <span className="text-[10px] px-2.5 py-0.5 rounded-full font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                {internalSyncInfo?.online
-                  ? `AKTIF • ${internalSyncInfo.connectedDevices} Perangkat Terhubung`
-                  : 'AKTIF • REALTIME RELAY'}
-              </span>
+          {/* Section 0: Mode Bebas Egress + Offline Vault Resilience */}
+          <div className="p-4 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="font-extrabold text-sm text-indigo-950 flex items-center space-x-2">
+                  <ShieldCheck className="w-4 h-4 text-indigo-700" />
+                  <span>Mode Bebas Egress Supabase (Cloudflare Relay Only)</span>
+                </span>
+                <p className="text-[11px] text-indigo-900 leading-relaxed mt-1">
+                  Aktifkan mode ini agar seluruh sinkronisasi berjalan lewat Cloudflare Relay dan penyimpanan IndexedDB perangkat tanpa menyentuh kuota Egress Supabase. Jika server sedang padat, inputan tetap tersimpan lokal dan dikirim otomatis saat tersedia.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={egressFreeMode}
+                onClick={() => setEgressFreeMode((prev) => !prev)}
+                className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                  egressFreeMode
+                    ? 'bg-emerald-600 text-white border-emerald-700'
+                    : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                {egressFreeMode ? 'AKTIF' : 'NONAKTIF'}
+              </button>
             </div>
-            <p className="text-[11px] text-indigo-900 leading-relaxed">
-              Seluruh perangkat (Device A, Device B, dst.) kini terhubung langsung melalui <strong>Backend Server Aplikasi Sendiri (SSE Real-Time Stream)</strong>. Aplikasi tetap berjalan 100% online, selalu bisa dibuka, selalu bisa <em>Save</em>, dan langsung sinkron antar-perangkat meskipun kuota <strong>Egress / Log Ingestion / Reads-Writes</strong> pada database cloud sedang penuh.
-            </p>
+
+            {(pendingQueueCount > 0 || queueFlushStatus) && (
+              <div className="pt-2 border-t border-indigo-200/80 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-indigo-950">
+                  {queueFlushStatus ||
+                    `${pendingQueueCount} inputan menunggu dikirim ulang ke server pusat.`}
+                </span>
+                {pendingQueueCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFlushPendingQueue}
+                    disabled={isFlushingQueue}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    {isFlushingQueue
+                      ? 'Mengirim...'
+                      : `Kirim Antrean Offline (${pendingQueueCount})`}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Section 1: Supabase Configuration */}
@@ -242,14 +500,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="font-extrabold text-sm text-emerald-950 flex items-center space-x-2">
                 <Cloud className="w-4 h-4 text-emerald-700" />
-                <span>Koneksi Database Supabase (Cloud Backup & Mirror)</span>
-              </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                {supabaseUrl && supabaseAnonKey ? 'Hybrid Cloud + Local Relay' : 'Internal Relay + Offline-First'}
+                <span>Koneksi Database Supabase (Opsional / Cadangan)</span>
               </span>
             </div>
             <p className="text-[11px] text-emerald-800 leading-relaxed">
-              Sinkronisasi data penjualan sales kasir, card inspection, rekap okupansi studio bioskop, dan target baking secara otomatis ke Internal Server &amp; Cloud Backup Supabase.
+              Kredensial Supabase untuk backup/restore manual. Selama Mode Bebas Egress di atas aktif, sistem tidak melakukan polling otomatis ke Supabase.
             </p>
 
             <div>
@@ -454,25 +709,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Data Backup & Reset */}
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={handleExportBackup}
-              className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold flex items-center space-x-1.5 transition cursor-pointer"
-            >
-              <Download className="w-4 h-4 text-slate-600" />
-              <span>Export Database JSON</span>
-            </button>
+          {/* Section 4: Data Backup, Restore & Reset */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold flex items-center space-x-1.5 transition cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-slate-600" />
+                  <span>Export Backup JSON</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleResetData}
-              className="px-3 py-2 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold flex items-center space-x-1.5 transition cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>Reset Data ke Awal</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold flex items-center space-x-1.5 transition cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-amber-700" />
+                  <span>Import / Gabung Backup JSON</span>
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportBackupFile}
+                  className="hidden"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetData}
+                className="px-3 py-2 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 font-bold flex items-center space-x-1.5 transition cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Reset Data ke Awal</span>
+              </button>
+            </div>
+            {backupStatus && (
+              <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 font-semibold text-[11px]">
+                {backupStatus}
+              </div>
+            )}
           </div>
         </div>
 
