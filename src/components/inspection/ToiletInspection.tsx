@@ -1476,112 +1476,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Main Navigation Header Bar */}
-      <div className="p-5 sm:p-6 rounded-3xl border border-amber-200/90 bg-white text-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 transition">
-        <div className="flex items-center space-x-3">
-          <div className="p-3 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-white shadow-md shadow-amber-500/20">
-            <ClipboardCheck className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-xl font-black uppercase tracking-tight text-slate-900">
-                Form Inspeksi Toilet
-              </h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">
-                HAPPY ROOM CARE
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 font-medium mt-0.5">
-              Standar Kebersihan, Sanitasi &amp; Pemantauan Fasilitas Cinema XXI
-            </p>
-          </div>
-        </div>
-
-        {/* View Switcher Tabs + Live Sync Button + Admin Google Drive Setup */}
-        <div className="flex flex-wrap items-center gap-2">
-          {roleStr === 'admin' && (
-            <button
-              type="button"
-              onClick={() => setIsDriveSetupOpen(true)}
-              title="Pengaturan Google Drive Pusat untuk Foto 16 Titik"
-              className={`px-3 py-2 rounded-xl border text-[11px] font-extrabold transition cursor-pointer flex items-center space-x-1.5 shadow-2xs ${
-                driveConfigStatus.configured
-                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900'
-                  : 'bg-amber-50 hover:bg-amber-100 border-amber-400 text-amber-900'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  driveConfigStatus.configured ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
-                }`}
-              />
-              <HardDrive className="w-3.5 h-3.5" />
-              <span>{driveConfigStatus.configured ? 'GOOGLE DRIVE AKTIF' : 'SETUP GOOGLE DRIVE'}</span>
-            </button>
-          )}
-
-          <div className="flex flex-wrap items-center p-1.5 rounded-2xl bg-slate-100/90 border border-slate-200 text-xs font-bold gap-1">
-            <button
-              type="button"
-              onClick={() => setViewMode('form')}
-              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
-                viewMode === 'form'
-                  ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>FORM INSPEKSI TOILET</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('assets');
-                import('../../lib/supabase')
-                  .then((m) => {
-                    if (m.isWorkerRateLimited()) return;
-                    if (StorageService.getToiletAssets().length === 0) {
-                      return m.pullToiletAssetsNow().then((changed) => {
-                        if (changed) reloadToiletAssets();
-                      });
-                    }
-                    return m.pullAllRemoteToLocal(false).then(() => reloadToiletAssets());
-                  })
-                  .catch(() => {});
-              }}
-              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
-                viewMode === 'assets'
-                  ? 'bg-gradient-to-r from-[#4A1D6A] to-[#6D28D9] text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>DATA ASET TOILET</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('dashboard');
-                import('../../lib/supabase')
-                  .then((m) => {
-                    if (m.isWorkerRateLimited()) return;
-                    return m.pullAllRemoteToLocal(false).then(() => reloadInspections());
-                  })
-                  .catch(() => {});
-              }}
-              className={`px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center space-x-1.5 ${
-                viewMode === 'dashboard'
-                  ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>HASIL LAPORAN TOILET</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       {pendingSyncCount > 0 && (
         <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
           <div className="flex items-start space-x-2.5">
@@ -2476,6 +2370,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           isManagerOrCleaner={isManagerOrCleaner}
           isAreaScoped={isAreaScoped}
           onEditSide={handleOpenEditAssetSide}
+          showDriveButton={roleStr === 'admin'}
+          driveConfigured={driveConfigStatus.configured}
+          onOpenDriveSetup={() => setIsDriveSetupOpen(true)}
         />
       )}
 

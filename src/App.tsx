@@ -22,6 +22,7 @@ import { RekapOkupansi } from './components/occupancy/RekapOkupansi';
 import { MarketIntelligence } from './components/occupancy/MarketIntelligence';
 import { HistoryRekapFilm } from './components/occupancy/HistoryRekapFilm';
 import { ToiletInspection } from './components/inspection/ToiletInspection';
+import { ToiletAssetSlideView } from './components/inspection/ToiletAssetSlideView';
 import { BopoView } from './components/accounting/BopoView';
 import { UserOutletManagement } from './components/admin/UserOutletManagement';
 import { EmployeesView } from './components/hc/EmployeesView';
@@ -475,6 +476,30 @@ export default function App() {
                   selectedDate={selectedDate}
                   onDateChange={setSelectedDate}
                   initialMode="assets"
+                />
+              )}
+
+              {activeMenu === 'inspection_slide' && isMenuAllowedForUser(currentUser, 'inspection_slide') && (
+                <ToiletAssetSlideView
+                  currentUser={currentUser}
+                  onNavigateToAssets={(areaId?: string, outletSearch?: string) => {
+                    try {
+                      if (areaId !== undefined) {
+                        sessionStorage.setItem('cinema_xxi_assets_jump_area', areaId);
+                      } else {
+                        sessionStorage.removeItem('cinema_xxi_assets_jump_area');
+                      }
+                      if (outletSearch) {
+                        sessionStorage.setItem('cinema_xxi_assets_jump_search', outletSearch);
+                      } else {
+                        sessionStorage.removeItem('cinema_xxi_assets_jump_search');
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    handleMenuChange('inspection_assets');
+                  }}
+                  onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
                 />
               )}
 

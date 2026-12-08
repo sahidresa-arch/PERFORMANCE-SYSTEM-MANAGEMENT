@@ -18,6 +18,7 @@ import {
   Droplet,
   Droplets,
   Edit3,
+  HardDrive,
   Lock,
   MapPin,
   Plus,
@@ -34,6 +35,9 @@ interface ToiletAssetsViewProps {
   isManagerOrCleaner: boolean;
   isAreaScoped: boolean;
   onEditSide: (outlet: Outlet, toiletType: 'Pria' | 'Wanita') => void;
+  showDriveButton?: boolean;
+  driveConfigured?: boolean;
+  onOpenDriveSetup?: () => void;
 }
 
 const getCategoryTotal = (cat?: ToiletAssetCategoryData): number => {
@@ -90,10 +94,35 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
   isManagerOrCleaner,
   isAreaScoped,
   onEditSide,
+  showDriveButton = false,
+  driveConfigured = false,
+  onOpenDriveSetup,
 }) => {
-  const [selectedAreaId, setSelectedAreaId] = useState<string>('');
+  const [selectedAreaId, setSelectedAreaId] = useState<string>(() => {
+    try {
+      const jumpArea = sessionStorage.getItem('cinema_xxi_assets_jump_area');
+      if (jumpArea !== null) {
+        sessionStorage.removeItem('cinema_xxi_assets_jump_area');
+        return jumpArea;
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
   const [statusFilter, setStatusFilter] = useState<'all' | 'complete' | 'partial' | 'empty'>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(() => {
+    try {
+      const jumpSearch = sessionStorage.getItem('cinema_xxi_assets_jump_search');
+      if (jumpSearch !== null) {
+        sessionStorage.removeItem('cinema_xxi_assets_jump_search');
+        return jumpSearch;
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(50);
   const [exporting, setExporting] = useState<boolean>(false);
@@ -618,6 +647,26 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
               <Lock className="w-3.5 h-3.5 text-[#FACC15] shrink-0" />
               <span>Mode Lihat Saja</span>
             </div>
+          )}
+          {showDriveButton && onOpenDriveSetup && (
+            <button
+              type="button"
+              onClick={onOpenDriveSetup}
+              title="Pengaturan Google Drive Pusat untuk Foto 16 Titik"
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer flex items-center space-x-2 shadow-sm whitespace-nowrap shrink-0 ${
+                driveConfigured
+                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-950'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  driveConfigured ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+              <HardDrive className="w-4 h-4 shrink-0" />
+              <span>{driveConfigured ? 'GOOGLE DRIVE AKTIF' : 'SETUP GOOGLE DRIVE'}</span>
+            </button>
           )}
           <button
             type="button"

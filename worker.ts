@@ -281,52 +281,157 @@ function mergeStoreTables(target: SyncStoreData, incoming: any): void {
   }
 }
 
-async function getD1StoreRow(env: any): Promise<any | null> {
-  const db = env?.DB || env?.SYNC_DB;
-  if (!db || typeof db.prepare !== 'function') return null;
-  try {
-    if (!g.__CINEMA_XXI_D1_READY__) {
-      await db
-        .prepare(
-          'CREATE TABLE IF NOT EXISTS cinema_xxi_sync_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT)'
-        )
-        .run();
-      g.__CINEMA_XXI_D1_READY__ = true;
-    }
-    const row: any = await db
-      .prepare('SELECT value FROM cinema_xxi_sync_kv WHERE key = ?')
-      .bind('CINEMA_XXI_STORE')
-      .first();
-    if (row && typeof row.value === 'string') {
-      return JSON.parse(row.value);
-    }
-  } catch {
-    // ignore D1 error
-  }
-  return null;
+const D1_CHUNK_SIZE = 400_000;
+
+interface DirtyD1Entry {
+  table: 'cinema_sales' | 'cinema_occupancy' | 'cinema_config';
+  id: string;
+  record: any; // null = delete
 }
 
-async function putD1StoreRow(env: any, payload: string): Promise<void> {
-  const db = env?.DB || env?.SYNC_DB;
-  if (!db || typeof db.prepare !== 'function') return;
-  try {
-    if (!g.__CINEMA_XXI_D1_READY__) {
-      await db
-        .prepare(
-          'CREATE TABLE IF NOT EXISTS cinema_xxi_sync_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT)'
-        )
-        .run();
-      g.__CINEMA_XXI_D1_READY__ = true;
-    }
+async function ensureD1Table(db: any): Promise<void> {
+  if (!g.__CINEMA_XXI_D1_READY__) {
     await db
       .prepare(
-        'INSERT INTO cinema_xxi_sync_kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+        'CREATE TABLE IF NOT EXISTS cinema_xxi_sync_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT)'
       )
-      .bind('CINEMA_XXI_STORE', payload, new Date().toISOString())
       .run();
+    g.__CINEMA_XXI_D1_READY__ = true;
+  }
+}
+
+async function getD1StoreData(env: any): Promise<{ data: any | null; isEmpty: boolean }> {
+  const db = env?.DB || env?.SYNC_DB;
+  if (!db || typeof db.prepare !== 'function') return { data: null, isEmpty: false };
+  try {
+    await ensureD1Table(db);
+    const res: any = await db.prepare('SELECT key, value FROM cinema_xxi_sync_kv').all();
+    const rows: Array<{ key: string; value: string }> = Array.isArray(res?.results) ? res.results : [];
+    if (rows.length === 0) return { data: null, isEmpty: true };
+
+    const rowMap = new Map<string, string>();
+    for (const r of rows) {
+      if (r && typeof r.key === 'string' && typeof r.value === 'string') {
+        rowMap.set(r.key, r.value);
+      }
+    }
+
+    const result: SyncStoreData = {
+      cinema_sales: {},
+      cinema_occupancy: {},
+      cinema_config: {},
+    };
+
+    // Backward-compatible read for legacy single-row key if present
+    const legacyRaw = rowMap.get('CINEMA_XXI_STORE');
+    if (legacyRaw) {
+      try {
+        const legacy = JSON.parse(legacyRaw);
+        if (legacy && typeof legacy === 'object') {
+          mergeStoreTables(result, legacy);
+        }
+      } catch {
+        // ignore malformed legacy row
+      }
+    }
+
+    for (const [key, value] of rowMap.entries()) {
+      if (key === 'CINEMA_XXI_STORE' || key.includes('::chunk::')) continue;
+      const sepIdx = key.indexOf('::');
+      if (sepIdx <= 0) continue;
+      const table = key.slice(0, sepIdx);
+      const id = key.slice(sepIdx + 2);
+      if (
+        table !== 'cinema_sales' &&
+        table !== 'cinema_occupancy' &&
+        table !== 'cinema_config'
+      ) {
+        continue;
+      }
+
+      try {
+        let jsonStr = value;
+        const parsedCheck = JSON.parse(value);
+        if (parsedCheck && parsedCheck.__d1Chunked === true && Number(parsedCheck.count) > 0) {
+          const parts: string[] = [];
+          let complete = true;
+          for (let i = 0; i < Number(parsedCheck.count); i++) {
+            const slice = rowMap.get(`${key}::chunk::${i}`);
+            if (typeof slice !== 'string') {
+              complete = false;
+              break;
+            }
+            parts.push(slice);
+          }
+          if (!complete) continue;
+          jsonStr = parts.join('');
+        }
+        const record = JSON.parse(jsonStr);
+        if (record && typeof record === 'object') {
+          (result as any)[table][id] = record;
+        }
+      } catch {
+        // skip corrupted row
+      }
+    }
+
+    return { data: result, isEmpty: false };
+  } catch {
+    return { data: null, isEmpty: false };
+  }
+}
+
+async function putD1Entries(env: any, entries: DirtyD1Entry[]): Promise<void> {
+  const db = env?.DB || env?.SYNC_DB;
+  if (!db || typeof db.prepare !== 'function' || entries.length === 0) return;
+  try {
+    await ensureD1Table(db);
+    const nowIso = new Date().toISOString();
+    const upsertStmt = db.prepare(
+      'INSERT INTO cinema_xxi_sync_kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    );
+    const deleteStmt = db.prepare('DELETE FROM cinema_xxi_sync_kv WHERE key = ? OR key LIKE ?');
+
+    const stmts: any[] = [];
+    for (const entry of entries) {
+      const baseKey = `${entry.table}::${entry.id}`;
+      if (!entry.record) {
+        stmts.push(deleteStmt.bind(baseKey, `${baseKey}::chunk::%`));
+        continue;
+      }
+      const raw = JSON.stringify(entry.record);
+      if (raw.length <= D1_CHUNK_SIZE) {
+        stmts.push(upsertStmt.bind(baseKey, raw, nowIso));
+      } else {
+        const count = Math.ceil(raw.length / D1_CHUNK_SIZE);
+        stmts.push(
+          upsertStmt.bind(baseKey, JSON.stringify({ __d1Chunked: true, count }), nowIso)
+        );
+        for (let i = 0; i < count; i++) {
+          const slice = raw.slice(i * D1_CHUNK_SIZE, (i + 1) * D1_CHUNK_SIZE);
+          stmts.push(upsertStmt.bind(`${baseKey}::chunk::${i}`, slice, nowIso));
+        }
+      }
+    }
+
+    for (let i = 0; i < stmts.length; i += 40) {
+      await db.batch(stmts.slice(i, i + 40));
+    }
   } catch {
     // ignore D1 error
   }
+}
+
+function collectAllStoreEntries(store: SyncStoreData): DirtyD1Entry[] {
+  const entries: DirtyD1Entry[] = [];
+  (['cinema_sales', 'cinema_occupancy', 'cinema_config'] as const).forEach((tbl) => {
+    for (const [id, record] of Object.entries(store[tbl] || {})) {
+      if (id && record) {
+        entries.push({ table: tbl, id, record });
+      }
+    }
+  });
+  return entries;
 }
 
 async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncStoreData> {
@@ -354,14 +459,21 @@ async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncSto
     // ignore cache error
   }
 
-  // 2. Optional Cloudflare D1 Binding (DB / SYNC_DB - 5M free reads/day, 100k free writes/day)
+  // 2. Optional Cloudflare D1 Binding (DB / SYNC_DB - 5M free reads/day, 100k free writes/day, chunked <400KB/row)
   if (
     (env?.DB || env?.SYNC_DB) &&
     (!store.hydrated || !loadedFromCache || now - (store.lastD1HydratedAt || 0) > 60000)
   ) {
-    const d1Raw = await getD1StoreRow(env);
+    const { data: d1Raw, isEmpty } = await getD1StoreData(env);
     if (d1Raw && typeof d1Raw === 'object') {
       mergeStoreTables(store, d1Raw);
+      store.lastD1HydratedAt = now;
+    } else if (isEmpty) {
+      const warmEntries = collectAllStoreEntries(store);
+      if (warmEntries.length > 0 && !g.__CINEMA_XXI_D1_BACKFILL__) {
+        g.__CINEMA_XXI_D1_BACKFILL__ = true;
+        await putD1Entries(env, warmEntries);
+      }
       store.lastD1HydratedAt = now;
     }
   }
@@ -389,7 +501,12 @@ async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncSto
   return store;
 }
 
-async function persistEdgeStore(store: SyncStoreData, env: any, ctx: any): Promise<void> {
+async function persistEdgeStore(
+  store: SyncStoreData,
+  env: any,
+  ctx: any,
+  dirtyEntries?: DirtyD1Entry[]
+): Promise<void> {
   const saveTask = async () => {
     const payload = JSON.stringify({
       cinema_sales: store.cinema_sales,
@@ -413,7 +530,9 @@ async function persistEdgeStore(store: SyncStoreData, env: any, ctx: any): Promi
     }
 
     if (env?.DB || env?.SYNC_DB) {
-      await putD1StoreRow(env, payload);
+      const entriesToSave =
+        dirtyEntries && dirtyEntries.length > 0 ? dirtyEntries : collectAllStoreEntries(store);
+      await putD1Entries(env, entriesToSave);
     }
 
     // Throttle KV writes to max 1 per 90s per isolate so Cloudflare Free KV (1,000 writes/day) never overflows
@@ -675,9 +794,20 @@ export default {
               ? store.cinema_config
               : store.cinema_sales;
 
+          const targetTblName: 'cinema_sales' | 'cinema_occupancy' | 'cinema_config' =
+            table === 'cinema_occupancy'
+              ? 'cinema_occupancy'
+              : table === 'cinema_config'
+              ? 'cinema_config'
+              : 'cinema_sales';
+
           const list = Array.isArray(records) ? records : [records];
           const nowIso = new Date().toISOString();
           const updatedMeta: any[] = [];
+          const dirtyD1Map = new Map<string, DirtyD1Entry>();
+          const markDirty = (tbl: 'cinema_sales' | 'cinema_occupancy' | 'cinema_config', recId: string, recVal: any) => {
+            dirtyD1Map.set(`${tbl}::${recId}`, { table: tbl, id: recId, record: recVal });
+          };
 
           for (const item of list) {
             if (!item || !item.id) continue;
@@ -702,6 +832,7 @@ export default {
 
             if (table === 'cinema_sales') {
               targetTable[id] = smartMergeSalesRow(existing, normalized);
+              markDirty('cinema_sales', id, targetTable[id]);
 
               // Atomic Server-Side Cross-Merge: Whenever _DELTA__ is saved, immediately merge into Master row as well
               // so no show is ever lost even if the client browser closes immediately or only sends a 2KB delta!
@@ -718,6 +849,7 @@ export default {
                   ...normalized,
                   id: masterId,
                 });
+                markDirty('cinema_sales', masterId, targetTable[masterId]);
               } else if (id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__') {
                 const masterId = '__SYSTEM_SYNC_DAILY_SALES__';
                 const masterExisting = targetTable[masterId] || {
@@ -731,6 +863,7 @@ export default {
                   ...normalized,
                   id: masterId,
                 });
+                markDirty('cinema_sales', masterId, targetTable[masterId]);
               }
             } else if (table === 'cinema_occupancy') {
               const incHasRows = Array.isArray(normalized.rows) && normalized.rows.length > 0;
@@ -739,11 +872,13 @@ export default {
                 targetTable[id] = existing;
               } else if (incHasRows) {
                 targetTable[id] = normalized;
+                markDirty('cinema_occupancy', id, targetTable[id]);
               } else {
                 continue;
               }
             } else {
               targetTable[id] = normalized;
+              markDirty(targetTblName, id, targetTable[id]);
             }
 
             const saved = targetTable[id];
@@ -761,7 +896,7 @@ export default {
             );
           }
 
-          await persistEdgeStore(store, env, ctx);
+          await persistEdgeStore(store, env, ctx, Array.from(dirtyD1Map.values()));
 
           return new Response(JSON.stringify({ data: updatedMeta, error: null }), {
             status: 200,
@@ -1149,7 +1284,13 @@ export default {
             updatedAt: nowIso,
             updatedBy,
           };
-          await persistEdgeStore(store, env, ctx);
+          await persistEdgeStore(store, env, ctx, [
+            {
+              table: 'cinema_config',
+              id: DRIVE_CONFIG_KEY,
+              record: store.cinema_config[DRIVE_CONFIG_KEY],
+            },
+          ]);
           return new Response(
             JSON.stringify({
               ok: true,
@@ -1163,7 +1304,9 @@ export default {
         }
 
         delete store.cinema_config[DRIVE_CONFIG_KEY];
-        await persistEdgeStore(store, env, ctx);
+        await persistEdgeStore(store, env, ctx, [
+          { table: 'cinema_config', id: DRIVE_CONFIG_KEY, record: null },
+        ]);
         const fallback = getActiveCfg();
         return new Response(
           JSON.stringify({
