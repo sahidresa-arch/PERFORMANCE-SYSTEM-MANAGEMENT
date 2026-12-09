@@ -101,6 +101,10 @@ export interface ToiletChecklist {
   floorDrain: 'B' | 'K' | 'R' | '-' | '';
   calmatic: 'B' | 'K' | 'R' | '-' | '';
   calfresh: 'B' | 'K' | 'R' | '-' | '';
+  gantungan?: 'B' | 'K' | 'R' | '-' | '';
+  sticker?: 'B' | 'K' | 'R' | '-' | '';
+  fhu?: 'B' | 'K' | 'R' | '-' | '';
+  exhaust?: 'B' | 'K' | 'R' | '-' | '';
 }
 
 export interface ToiletInspectionPhoto {

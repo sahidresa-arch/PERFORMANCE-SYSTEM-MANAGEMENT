@@ -104,7 +104,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
                 Galeri Foto Inspeksi — {outletName}
               </h3>
               <p className="text-[11px] text-slate-300 font-medium truncate">
-                {toiletType === 'Pria' ? '🚹 Toilet Pria' : '🚺 Toilet Wanita'} • Tanggal {date} • Show {activeShow} ({photoCount}/16 Foto)
+                {toiletType === 'Pria' ? '🚹 Toilet Pria' : '🚺 Toilet Wanita'} • Tanggal {date} • Show {activeShow} ({photoCount}/{CHECKLIST_ITEMS.length} Foto)
               </p>
             </div>
           </div>
@@ -150,7 +150,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
                         : 'bg-slate-200 text-slate-500'
                     }`}
                   >
-                    {cnt}/16
+                    {cnt}/{CHECKLIST_ITEMS.length}
                   </span>
                 </button>
               );

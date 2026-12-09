@@ -276,7 +276,7 @@ export const DriveSetupModal: React.FC<DriveSetupModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black uppercase tracking-tight">
-                Pengaturan Google Drive Pusat (Foto 16 Titik)
+                Pengaturan Google Drive Pusat (Foto 20 Titik)
               </h3>
               <p className="text-[11px] text-slate-300 font-medium">
                 1 Akun Google Drive Admin untuk seluruh outlet — Cleaner tidak perlu login Google

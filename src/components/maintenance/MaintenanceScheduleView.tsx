@@ -134,6 +134,17 @@ function isExcludedFromApar(outlet: Outlet): boolean {
   return isHs || isPremiere || isStandaloneImax;
 }
 
+function isExcludedFromKursiAndKarpet(outlet: Outlet): boolean {
+  const upperName = (outlet.name || '').trim().toUpperCase();
+  const lowerId = (outlet.id || '').trim().toLowerCase();
+  return (
+    lowerId === 'hs-margo-city-xxi' ||
+    lowerId === 'hs-aeon-sentul-xxi' ||
+    upperName.includes('HS MARGO CITY') ||
+    upperName.includes('HS AEON SENTUL')
+  );
+}
+
 function getOutletClass(outlet: Outlet): 'A' | 'B' | 'C' {
   const cls = (outlet.class || '').trim().toUpperCase();
   if (cls === 'A' || cls === 'B' || cls === 'C') return cls;
@@ -748,6 +759,12 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
 
     return sourceOutlets.filter((o) => {
       if (activeCategory === 'apar' && isExcludedFromApar(o)) {
+        return false;
+      }
+      if (
+        (activeCategory === 'kursi_studio' || activeCategory === 'karpet') &&
+        isExcludedFromKursiAndKarpet(o)
+      ) {
         return false;
       }
       if (isOutletScopedRole) {
@@ -2995,7 +3012,16 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                                       cellEntry.customExpiryDate
                                         ? `\nExp: ${cellEntry.customExpiryDate}`
                                         : ''
-                                    }${cellEntry.notes ? `\nCatatan: ${cellEntry.notes}` : ''}`
+                                    }${
+                                      cellEntry.notes
+                                        ? `\n${
+                                            activeCategory === 'karpet' ||
+                                            activeCategory === 'kursi_studio'
+                                              ? 'Vendor'
+                                              : 'Catatan'
+                                          }: ${cellEntry.notes}`
+                                        : ''
+                                    }`
                                   : `Klik untuk mencatat jadwal ${MONTH_FULL_NAMES[idx]} ${selectedYear} pada ${displayName}`
                               }
                               className="py-2.5 px-1 text-center align-middle border-r border-slate-200/90 cursor-pointer hover:bg-amber-50/40 transition-colors relative"
@@ -3773,17 +3799,36 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {activeCategory === 'apar'
+                  {activeCategory === 'karpet' || activeCategory === 'kursi_studio'
+                    ? 'Nama Vendor (Opsional)'
+                    : activeCategory === 'apar'
                     ? 'Catatan (Opsional)'
                     : 'Catatan Bulan Ini (Opsional)'}
                 </label>
-                <input
-                  type="text"
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="Contoh: Vendor PT Bersih Prima / Kondisi baik..."
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
-                />
+                {activeCategory === 'karpet' || activeCategory === 'kursi_studio' ? (
+                  <select
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  >
+                    <option value="">-- Pilih Vendor --</option>
+                    <option value="Shri Krishna">Shri Krishna</option>
+                    <option value="Dust Bunny">Dust Bunny</option>
+                    {formNotes &&
+                      formNotes !== 'Shri Krishna' &&
+                      formNotes !== 'Dust Bunny' && (
+                        <option value={formNotes}>{formNotes}</option>
+                      )}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder="Contoh: Vendor PT Bersih Prima / Kondisi baik..."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  />
+                )}
               </div>
 
               <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">

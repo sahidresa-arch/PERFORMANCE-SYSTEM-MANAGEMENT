@@ -652,7 +652,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             <button
               type="button"
               onClick={onOpenDriveSetup}
-              title="Pengaturan Google Drive Pusat untuk Foto 16 Titik"
+              title="Pengaturan Google Drive Pusat untuk Foto 20 Titik"
               className={`px-3.5 py-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer flex items-center space-x-2 shadow-sm whitespace-nowrap shrink-0 ${
                 driveConfigured
                   ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-950'

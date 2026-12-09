@@ -967,6 +967,10 @@ export const CHECKLIST_ITEMS = [
   { key: 'floorDrain', label: 'Floor Drain', icon: 'filter' },
   { key: 'calmatic', label: 'Calmatic', icon: 'cpu' },
   { key: 'calfresh', label: 'Calfresh', icon: 'leaf' },
+  { key: 'gantungan', label: 'Gantungan', icon: 'anchor' },
+  { key: 'sticker', label: 'Sticker', icon: 'sticker' },
+  { key: 'fhu', label: 'FHU', icon: 'archive' },
+  { key: 'exhaust', label: 'Exhaust', icon: 'fan' },
 ] as const;
 
 export const GENRE_LIST = [

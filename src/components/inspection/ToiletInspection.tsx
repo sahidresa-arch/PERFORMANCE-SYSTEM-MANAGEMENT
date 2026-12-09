@@ -72,6 +72,10 @@ import {
   HardDrive,
   Loader2,
   ZoomIn,
+  Anchor,
+  Sticker,
+  Archive,
+  Fan,
 } from 'lucide-react';
 
 const ASSET_PROMPT_EFFECTIVE_DATE = '2026-12-04';
@@ -102,6 +106,10 @@ const getChecklistIcon = (key: string) => {
     case 'floorDrain': return <Filter className="w-4 h-4 text-purple-600" />;
     case 'calmatic': return <Cpu className="w-4 h-4 text-emerald-600" />;
     case 'calfresh': return <Leaf className="w-4 h-4 text-green-600" />;
+    case 'gantungan': return <Anchor className="w-4 h-4 text-violet-600" />;
+    case 'sticker': return <Sticker className="w-4 h-4 text-fuchsia-600" />;
+    case 'fhu': return <Archive className="w-4 h-4 text-rose-500" />;
+    case 'exhaust': return <Fan className="w-4 h-4 text-cyan-700" />;
     default: return <CheckSquare className="w-4 h-4 text-slate-500" />;
   }
 };
@@ -123,6 +131,10 @@ const DEFAULT_CHECKLIST: ToiletChecklist = {
   floorDrain: '',
   calmatic: '',
   calfresh: '',
+  gantungan: '',
+  sticker: '',
+  fhu: '',
+  exhaust: '',
 };
 
 const normalizeOutletBaseName = (name: string) => {
@@ -750,7 +762,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setErrorMessage('');
     const rec = getShowRecord(formShowNumber, formOutletId, formToiletType);
     if (rec) {
-      setChecklist(rec.checklist || DEFAULT_CHECKLIST);
+      setChecklist({ ...DEFAULT_CHECKLIST, ...(rec.checklist || {}) });
       setInspectorName(rec.inspectorName || '');
       setNotes(rec.notes || '');
     } else {
@@ -764,7 +776,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   useEffect(() => {
     const rec = getShowRecord(formShowNumber, formOutletId, formToiletType);
     if (rec) {
-      setChecklist(rec.checklist || DEFAULT_CHECKLIST);
+      setChecklist({ ...DEFAULT_CHECKLIST, ...(rec.checklist || {}) });
       setInspectorName(rec.inspectorName || '');
       setNotes(rec.notes || '');
     }
@@ -836,6 +848,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       floorDrain: 'B',
       calmatic: 'B',
       calfresh: 'B',
+      gantungan: 'B',
+      sticker: 'B',
+      fhu: 'B',
+      exhaust: 'B',
     };
     setChecklist(allClean);
     setErrorMessage('');
@@ -1024,7 +1040,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (!latestCfg.configured) {
         setErrorMessage(
           roleStr === 'admin'
-            ? 'Google Drive Pusat belum disambungkan! Klik tombol "Setup Google Drive" di bagian atas agar foto 16 titik dapat tersimpan otomatis ke Google Drive Anda.'
+            ? `Google Drive Pusat belum disambungkan! Klik tombol "Setup Google Drive" di bagian atas agar foto ${CHECKLIST_ITEMS.length} titik dapat tersimpan otomatis ke Google Drive Anda.`
             : 'Google Drive Pusat belum disambungkan oleh Admin. Hubungi Admin untuk menyambungkan Google Drive sebelum mengirim laporan foto.'
         );
         if (roleStr === 'admin') {
@@ -1178,7 +1194,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         .map((ci) => (ci.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : ci.label))
         .join(', ');
       setErrorMessage(
-        `Mohon lengkapi semua 16 titik ceklis pada Show ${formShowNumber} terlebih dahulu! (${uncheckedItems.length} titik belum dipilih: ${labels}${uncheckedItems.length > 4 ? ', dll' : ''}).`
+        `Mohon lengkapi semua ${CHECKLIST_ITEMS.length} titik ceklis pada Show ${formShowNumber} terlebih dahulu! (${uncheckedItems.length} titik belum dipilih: ${labels}${uncheckedItems.length > 4 ? ', dll' : ''}).`
       );
       return;
     }
@@ -1189,7 +1205,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         .map((ci) => (ci.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : ci.label))
         .join(', ');
       setErrorMessage(
-        `Wajib mengambil foto pada seluruh 16 titik pengecekan Show ${formShowNumber}! (${missingPhotoItems.length} titik belum ada foto: ${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
+        `Wajib mengambil foto pada seluruh ${CHECKLIST_ITEMS.length} titik pengecekan Show ${formShowNumber}! (${missingPhotoItems.length} titik belum ada foto: ${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
       );
       return;
     }
@@ -1655,7 +1671,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setChecklist(existingRecord.checklist || DEFAULT_CHECKLIST);
+                  setChecklist({ ...DEFAULT_CHECKLIST, ...(existingRecord.checklist || {}) });
                   setNotes(existingRecord.notes || '');
                 }}
                 className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0 shadow-sm cursor-pointer transition flex items-center space-x-1"
@@ -1984,8 +2000,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                     <Sparkles className="w-4 h-4 text-amber-600" />
                     <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
                       {isPhotoRequiredForDate
-                        ? '16 Titik Pengecekan Sanitasi & Foto Bukti'
-                        : '16 Titik Pengecekan Sanitasi'}{' '}
+                        ? `${CHECKLIST_ITEMS.length} Titik Pengecekan Sanitasi & Foto Bukti`
+                        : `${CHECKLIST_ITEMS.length} Titik Pengecekan Sanitasi`}{' '}
                       — SHOW {formShowNumber}
                     </h3>
                   </div>
@@ -2001,7 +2017,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                             activePhotoDrafts,
                             existingRecord?.photos
                           );
-                          const isAllPhotosReady = attachedCount === 16;
+                          const isAllPhotosReady = attachedCount === CHECKLIST_ITEMS.length;
                           return (
                             <span
                               className={`px-2.5 py-1 rounded-xl text-[11px] font-black border flex items-center space-x-1.5 ${
@@ -2011,7 +2027,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                               }`}
                             >
                               <Camera className="w-3.5 h-3.5" />
-                              <span>Foto Terlampir: {attachedCount} / 16 Titik</span>
+                              <span>Foto Terlampir: {attachedCount} / {CHECKLIST_ITEMS.length} Titik</span>
                             </span>
                           );
                         })()}
@@ -2064,8 +2080,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   </div>
                 )}
 
-                {/* Responsive Grid container for all 16 checklist items */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-8 gap-3">
+                {/* Responsive Grid container for all checklist items */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-5 gap-3">
                   {CHECKLIST_ITEMS.map((item, idx) => {
                     const itemKey = item.key as keyof ToiletChecklist;
                     const itemLabel =
