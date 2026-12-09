@@ -379,8 +379,31 @@ export const onRequest = async (context: any): Promise<Response> => {
         parsed = null;
       }
       if (!upstream.ok || !parsed?.ok || !Array.isArray(parsed?.results)) {
+        let diagError = parsed?.error || '';
+        if (!diagError) {
+          const finalUrl = String(upstream.url || '');
+          const lowerText = rawText.toLowerCase();
+          if (
+            finalUrl.includes('accounts.google.com') ||
+            lowerText.includes('servicelogin') ||
+            lowerText.includes('accounts.google.com')
+          ) {
+            diagError =
+              'Akses Apps Script masih meminta login Google! Buka script.google.com -> Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone", lalu Deploy ulang.';
+          } else if (lowerText.includes('script function not found: dopost')) {
+            diagError =
+              'Fungsi doPost belum ditemukan di Google Apps Script. Pastikan Code.gs sudah di-paste, di-Save (Ctrl+S), lalu Deploy -> New version.';
+          } else if (lowerText.includes('authorization') || lowerText.includes('permission')) {
+            diagError =
+              'Google Apps Script belum mendapat izin akses Google Drive. Buka script.google.com, jalankan/deploy ulang, lalu klik Allow pada layar izin Google.';
+          } else if (lowerText.includes('<!doctype') || lowerText.includes('<html')) {
+            diagError = `Google Apps Script membalas HTML (HTTP ${upstream.status}), bukan JSON. Pastikan Code.gs sudah di-Save, "Who has access: Anyone", dan sudah Deploy New version.`;
+          } else {
+            diagError = `Gagal menyimpan foto ke Google Drive (HTTP ${upstream.status}). Periksa deployment Apps Script Anda.`;
+          }
+        }
         return new Response(
-          JSON.stringify({ ok: false, error: parsed?.error || 'Gagal menyimpan foto ke Google Drive.' }),
+          JSON.stringify({ ok: false, error: diagError }),
           { status: 502, headers: jsonHeaders }
         );
       }

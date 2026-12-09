@@ -212,6 +212,45 @@ export const DriveSetupModal: React.FC<DriveSetupModalProps> = ({
     setFeedback(null);
     setIsSaving(true);
     try {
+      const trimmedUrl = webhookUrl.trim();
+      const targetFolder = rootFolder.trim() || 'Inspeksi Toilet XXI';
+
+      // Verifikasi otomatis ke Apps Script sebelum menyimpan agar status AKTIF benar-benar siap menerima foto
+      if (trimmedUrl) {
+        const testResp = await fetch('/api/drive/test', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-role': 'admin',
+          },
+          body: JSON.stringify({
+            webhookUrl: trimmedUrl,
+            rootFolder: targetFolder,
+          }),
+        });
+        const { rawText: testRaw, json: testJson } = await parseApiResponse(testResp);
+        if (!testJson) {
+          const isHtmlFallback =
+            testRaw.trim().startsWith('<!') || testRaw.trim().toLowerCase().includes('<html');
+          setFeedback({
+            type: 'error',
+            text: isHtmlFallback
+              ? `Endpoint server /api/drive/test belum aktif di URL ini (HTTP ${testResp.status}). Pastikan aplikasi sudah di-Publish / Deploy ulang.`
+              : `Gagal menguji koneksi Drive sebelum menyimpan (HTTP ${testResp.status}).`,
+          });
+          return;
+        }
+        if (!testResp.ok || !testJson.ok) {
+          setFeedback({
+            type: 'error',
+            text: `Konfigurasi belum disimpan karena tes koneksi gagal: ${
+              testJson.error || `HTTP ${testResp.status}`
+            }`,
+          });
+          return;
+        }
+      }
+
       const resp = await fetch('/api/drive/config', {
         method: 'POST',
         headers: {
@@ -219,8 +258,8 @@ export const DriveSetupModal: React.FC<DriveSetupModalProps> = ({
           'x-user-role': 'admin',
         },
         body: JSON.stringify({
-          webhookUrl: webhookUrl.trim(),
-          rootFolder: rootFolder.trim() || 'Inspeksi Toilet XXI',
+          webhookUrl: trimmedUrl,
+          rootFolder: targetFolder,
           updatedBy,
         }),
       });
@@ -252,7 +291,7 @@ export const DriveSetupModal: React.FC<DriveSetupModalProps> = ({
       setFeedback({
         type: 'success',
         text: json.configured
-          ? 'Konfigurasi Google Drive berhasil disimpan! Seluruh outlet sekarang otomatis mengupload foto ke Google Drive Anda.'
+          ? 'Tes koneksi sukses & konfigurasi Google Drive berhasil disimpan! Seluruh outlet sekarang siap mengupload foto.'
           : 'Webhook URL dikosongkan.',
       });
     } catch (err: any) {
