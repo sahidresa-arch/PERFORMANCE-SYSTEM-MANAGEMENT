@@ -4900,6 +4900,108 @@ export const StorageService = {
     });
   },
 
+  replaceAparOutletEntry(
+    outletId: string,
+    targetYear: number | null,
+    targetMonth: number | null,
+    entry: MaintenanceMonthEntry | null
+  ): MaintenanceScheduleRecord[] {
+    const canonicalOutletId = resolveMigratedOutletId(outletId);
+    const nowIso = new Date().toISOString();
+    const all = this.getMaintenanceRecords();
+
+    const dedupMap = new Map<string, MaintenanceScheduleRecord>();
+    let targetCanonicalFound = false;
+
+    for (const rec of all) {
+      if (!rec) continue;
+      const recKey =
+        rec.id || `${rec.outletId}_${rec.category}_${rec.year}`;
+      const isMatchingApar =
+        rec.category === 'apar' &&
+        resolveMigratedOutletId(rec.outletId) === canonicalOutletId;
+
+      if (!isMatchingApar) {
+        if (!dedupMap.has(recKey)) {
+          dedupMap.set(recKey, rec);
+        }
+        continue;
+      }
+
+      const isCanonicalRecord = rec.outletId === canonicalOutletId;
+      if (
+        isCanonicalRecord &&
+        entry !== null &&
+        targetYear !== null &&
+        targetMonth !== null &&
+        rec.year === targetYear
+      ) {
+        const canonicalId = `${canonicalOutletId}_apar_${targetYear}`;
+        if (!targetCanonicalFound) {
+          targetCanonicalFound = true;
+          dedupMap.set(canonicalId, {
+            ...rec,
+            id: canonicalId,
+            outletId: canonicalOutletId,
+            months: {
+              [targetMonth]: {
+                ...entry,
+                updatedAt: nowIso,
+              },
+            },
+            updatedAt: nowIso,
+          });
+        }
+      } else {
+        // Kosongkan slot pada record lama/legacy/tahun lain atau saat penghapusan total
+        const clearedId =
+          rec.id || `${rec.outletId}_${rec.category}_${rec.year}`;
+        dedupMap.set(clearedId, {
+          ...rec,
+          id: clearedId,
+          months: {},
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    const result = Array.from(dedupMap.values());
+    if (
+      !targetCanonicalFound &&
+      entry !== null &&
+      targetYear !== null &&
+      targetMonth !== null
+    ) {
+      result.unshift({
+        id: `${canonicalOutletId}_apar_${targetYear}`,
+        outletId: canonicalOutletId,
+        category: 'apar',
+        year: targetYear,
+        months: {
+          [targetMonth]: {
+            ...entry,
+            updatedAt: nowIso,
+          },
+        },
+        keterangan: '',
+        updatedAt: nowIso,
+      });
+    }
+
+    localStorage.setItem(KEYS.MAINTENANCE, JSON.stringify(result));
+    this.broadcastChange('maintenance');
+
+    import('./supabase')
+      .then((m) => {
+        if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+          (m as any).syncAdditionalModulesToSupabase(['maintenance']);
+        }
+      })
+      .catch(() => {});
+
+    return result;
+  },
+
   saveMaintenanceKeterangan(
     outletId: string,
     category: MaintenanceCategory,

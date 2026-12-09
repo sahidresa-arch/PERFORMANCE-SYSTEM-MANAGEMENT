@@ -4080,6 +4080,9 @@ function applyRemoteMaintenanceRowToLocal(maintRow: any): boolean {
       }
       const rmTs = String(rm.updatedAt || rowTs || '');
       const exTs = String(existing.updatedAt || '');
+      if (!rm.updatedAt && exTs) {
+        return;
+      }
       if (rmTs >= exTs) {
         // Avoid accidentally blanking out a filled local record with an un-dated empty placeholder
         if (!rm.updatedAt && hasFilledMaintenanceMonths(existing) && !hasFilledMaintenanceMonths(rm)) {

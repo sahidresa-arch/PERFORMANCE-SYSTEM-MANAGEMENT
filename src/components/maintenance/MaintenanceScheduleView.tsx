@@ -1162,23 +1162,39 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
       setCarpetAreas([]);
       let initUnits: AparUnitEntry[] = [];
       if (aparOptions?.aparItems && aparOptions.aparItems.length > 0) {
-        initUnits = aparOptions.aparItems.map((it, idx) => ({
-          id: it.id || `apar_${Date.now()}_${idx}`,
-          brand: it.brand || '',
-          mediaType: it.mediaType || '',
-          location: it.location || '',
-          qty: Number(it.qty) || 0,
-          expDate: it.expDate || '',
-        }));
+        const usedIds = new Set<string>();
+        initUnits = aparOptions.aparItems.map((it, idx) => {
+          let uid = (it.id || '').trim() || `apar_${Date.now()}_${idx}`;
+          if (usedIds.has(uid)) {
+            uid = `${uid}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          }
+          usedIds.add(uid);
+          return {
+            id: uid,
+            brand: it.brand || '',
+            mediaType: it.mediaType || '',
+            location: it.location || '',
+            qty: Number(it.qty) || 0,
+            expDate: it.expDate || '',
+          };
+        });
       } else if (Array.isArray(existingEntry?.aparUnits) && existingEntry.aparUnits.length > 0) {
-        initUnits = existingEntry.aparUnits.map((u, idx) => ({
-          id: u.id || `apar_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-          brand: u.brand || '',
-          mediaType: u.mediaType || '',
-          location: u.location || '',
-          qty: Number(u.qty) || 0,
-          expDate: u.expDate || existingEntry.customExpiryDate || '',
-        }));
+        const usedIds = new Set<string>();
+        initUnits = existingEntry.aparUnits.map((u, idx) => {
+          let uid = (u.id || '').trim() || `apar_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          if (usedIds.has(uid)) {
+            uid = `${uid}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          }
+          usedIds.add(uid);
+          return {
+            id: uid,
+            brand: u.brand || '',
+            mediaType: u.mediaType || '',
+            location: u.location || '',
+            qty: Number(u.qty) || 0,
+            expDate: u.expDate || existingEntry.customExpiryDate || '',
+          };
+        });
       } else if (
         existingEntry &&
         (existingEntry.quantity || existingEntry.aparBrand || existingEntry.customExpiryDate)
@@ -1374,9 +1390,9 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
     syncAparUnitsAndSummary(next);
   };
 
-  const handleRemoveAparUnitRow = (id: string) => {
+  const handleRemoveAparUnitRow = (rowIndex: number) => {
     if (aparUnits.length <= 1) return;
-    const next = aparUnits.filter((u) => u.id !== id);
+    const next = aparUnits.filter((_, idx) => idx !== rowIndex);
     syncAparUnitsAndSummary(next);
     setFocusedAparUnitIdx((prev) => Math.max(0, Math.min(prev, next.length - 1)));
   };
@@ -1388,30 +1404,6 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
       const sopDays = getSopDays(activeCategory, activeCellModal.outletClass);
       setFormExpDate(addDaysToDateString(newDate, sopDays));
     }
-  };
-
-  const clearOtherAparSlotsForOutlet = (
-    outletId: string,
-    keepYear?: number,
-    keepMonth?: number
-  ) => {
-    const currentRecs = StorageService.getMaintenanceRecords().filter(
-      (r) => r.outletId === outletId && r.category === 'apar'
-    );
-    currentRecs.forEach((rec) => {
-      Object.keys(rec.months || {}).forEach((mKey) => {
-        const mNum = Number(mKey);
-        if (
-          keepYear !== undefined &&
-          keepMonth !== undefined &&
-          rec.year === keepYear &&
-          mNum === keepMonth
-        ) {
-          return;
-        }
-        StorageService.saveMaintenanceMonthEntry(outletId, 'apar', rec.year, mNum, null);
-      });
-    });
   };
 
   const handleSaveCellEntry = (e: React.FormEvent) => {
@@ -1478,11 +1470,8 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
         updatedAt: new Date().toISOString(),
       };
 
-      clearOtherAparSlotsForOutlet(activeCellModal.outlet.id, targetYear, targetMonth);
-
-      const updated = StorageService.saveMaintenanceMonthEntry(
+      const updated = StorageService.replaceAparOutletEntry(
         activeCellModal.outlet.id,
-        'apar',
         targetYear,
         targetMonth,
         entry
@@ -1532,8 +1521,13 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
   const handleDeleteCellEntry = () => {
     if (!activeCellModal) return;
     if (activeCategory === 'apar') {
-      clearOtherAparSlotsForOutlet(activeCellModal.outlet.id);
-      setRecords(StorageService.getMaintenanceRecords());
+      const updated = StorageService.replaceAparOutletEntry(
+        activeCellModal.outlet.id,
+        null,
+        null,
+        null
+      );
+      setRecords(updated);
       setActiveCellModal(null);
       return;
     }
@@ -1641,11 +1635,10 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
           ? parts[1]
           : 1;
 
-      clearOtherAparSlotsForOutlet(row.outletId, targetYear, targetMonth);
-
+      const canonicalOutletId = resolveMigratedOutletId(row.outletId);
       const existingRec = latestRecords.find(
         (r) =>
-          r.outletId === row.outletId &&
+          resolveMigratedOutletId(r.outletId) === canonicalOutletId &&
           r.category === 'apar' &&
           r.year === targetYear
       );
@@ -1662,9 +1655,8 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
         updatedAt: new Date().toISOString(),
       };
 
-      latestRecords = StorageService.saveMaintenanceMonthEntry(
+      latestRecords = StorageService.replaceAparOutletEntry(
         row.outletId,
-        'apar',
         targetYear,
         targetMonth,
         entry
@@ -3630,7 +3622,7 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
                                 type="button"
                                 onClick={(ev) => {
                                   ev.stopPropagation();
-                                  handleRemoveAparUnitRow(unit.id);
+                                  handleRemoveAparUnitRow(idx);
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                                 title="Hapus baris ini"
@@ -3795,7 +3787,15 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
               </div>
 
               <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
-                {activeCellModal.existingEntry ? (
+                {activeCellModal.existingEntry ||
+                (activeCategory === 'apar' &&
+                  records.some(
+                    (r) =>
+                      resolveMigratedOutletId(r.outletId) ===
+                        resolveMigratedOutletId(activeCellModal.outlet.id) &&
+                      r.category === 'apar' &&
+                      Object.keys(r.months || {}).length > 0
+                  )) ? (
                   <button
                     type="button"
                     onClick={handleDeleteCellEntry}
