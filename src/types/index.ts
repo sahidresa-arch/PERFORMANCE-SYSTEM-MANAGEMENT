@@ -107,6 +107,8 @@ export interface ToiletChecklist {
   exhaust?: 'B' | 'K' | 'R' | '-' | '';
 }
 
+export type ToiletPhotoSlotKey = keyof ToiletChecklist | 'general';
+
 export interface ToiletInspectionPhoto {
   fileId: string;
   url: string;
@@ -126,7 +128,7 @@ export interface ToiletInspectionRecord {
   time: string;
   notes?: string;
   checklist: ToiletChecklist;
-  photos?: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>>;
+  photos?: Partial<Record<ToiletPhotoSlotKey, ToiletInspectionPhoto>>;
   status: 'Sudah Lapor' | 'Belum Lapor';
 }
 

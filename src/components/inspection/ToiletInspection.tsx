@@ -7,6 +7,7 @@ import {
   ToiletAssetRecord,
   ToiletAssetSideData,
   ToiletInspectionPhoto,
+  ToiletPhotoSlotKey,
 } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { CHECKLIST_ITEMS } from '../../lib/constants';
@@ -488,7 +489,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     StorageService.getPendingInspectionSyncIds().length
   );
 
-  // Google Drive & 16-Point Photo Inspection State (Opsi A)
+  // Google Drive & Photo Inspection State (Foto General + Temuan Rusak)
   const [driveConfigStatus, setDriveConfigStatus] = useState<DriveConfigStatus>({
     configured: false,
     rootFolder: 'Inspeksi Toilet XXI',
@@ -496,7 +497,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   });
   const [isDriveSetupOpen, setIsDriveSetupOpen] = useState(false);
   const [photoDraftsByShowKey, setPhotoDraftsByShowKey] = useState<
-    Record<string, Partial<Record<keyof ToiletChecklist, CapturedInspectionPhotoDraft>>>
+    Record<string, Partial<Record<ToiletPhotoSlotKey, CapturedInspectionPhotoDraft>>>
   >({});
   const [processingPhotoKey, setProcessingPhotoKey] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(
@@ -955,7 +956,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     isPhotoTrialActiveOutlet && selectedDate >= PHOTO_PROMPT_EFFECTIVE_DATE;
 
   const handleCapturePhoto = async (
-    itemKey: keyof ToiletChecklist,
+    itemKey: ToiletPhotoSlotKey,
     itemIndex: number,
     itemLabel: string,
     file: File | undefined
@@ -996,7 +997,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     }
   };
 
-  const handleRemoveDraftPhoto = (itemKey: keyof ToiletChecklist) => {
+  const handleRemoveDraftPhoto = (itemKey: ToiletPhotoSlotKey) => {
     setPhotoDraftsByShowKey((prev) => {
       const current = { ...(prev[activeShowDraftKey] || {}) };
       delete current[itemKey];
@@ -1005,16 +1006,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         [activeShowDraftKey]: current,
       };
     });
-  };
-
-  const getAttachedPhotoCount = (
-    drafts: Partial<Record<keyof ToiletChecklist, CapturedInspectionPhotoDraft>>,
-    savedPhotos?: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>>
-  ): number => {
-    return CHECKLIST_ITEMS.filter((ci) => {
-      const k = ci.key as keyof ToiletChecklist;
-      return Boolean(drafts[k] || savedPhotos?.[k]);
-    }).length;
   };
 
   const uploadPhotosAndCommitInspection = async (
@@ -1026,7 +1017,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     const draftEntries = Object.values(draftsMap).filter(Boolean) as CapturedInspectionPhotoDraft[];
     const existingSavedPhotos = baseRecord.photos || {};
 
-    let mergedPhotos: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>> = {
+    let mergedPhotos: Partial<Record<ToiletPhotoSlotKey, ToiletInspectionPhoto>> = {
       ...existingSavedPhotos,
     };
 
@@ -1040,7 +1031,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       if (!latestCfg.configured) {
         setErrorMessage(
           roleStr === 'admin'
-            ? `Google Drive Pusat belum disambungkan! Klik tombol "Setup Google Drive" di bagian atas agar foto ${CHECKLIST_ITEMS.length} titik dapat tersimpan otomatis ke Google Drive Anda.`
+            ? 'Google Drive Pusat belum disambungkan! Klik tombol "Setup Google Drive" di bagian atas agar foto inspeksi (General Toilet & temuan Rusak) tersimpan otomatis ke Google Drive Anda.'
             : 'Google Drive Pusat belum disambungkan oleh Admin. Hubungi Admin untuk menyambungkan Google Drive sebelum mengirim laporan foto.'
         );
         if (roleStr === 'admin') {
@@ -1130,11 +1121,20 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return val !== 'B' && val !== 'K' && val !== 'R';
     });
 
-    // 4. Validasi wajib foto 16 titik pengecekan (Opsi A - efektif mulai 2026-12-07)
+    // 4. Validasi wajib 1 Foto General Toilet (watermark waktu) + foto khusus point yang Rusak (R) saja
+    const missingGeneralPhoto =
+      isPhotoRequiredForDate &&
+      !activePhotoDrafts.general &&
+      !existingRecord?.photos?.general;
+
     const missingPhotoItems = isPhotoRequiredForDate
       ? CHECKLIST_ITEMS.filter((ci) => {
           const k = ci.key as keyof ToiletChecklist;
-          return !activePhotoDrafts[k] && !existingRecord?.photos?.[k];
+          return (
+            checklist[k] === 'R' &&
+            !activePhotoDrafts[k] &&
+            !existingRecord?.photos?.[k]
+          );
         })
       : [];
 
@@ -1156,7 +1156,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       );
 
       let pendingRecord: ToiletInspectionRecord | undefined;
-      if (uncheckedItems.length === 0 && missingPhotoItems.length === 0) {
+      if (uncheckedItems.length === 0 && !missingGeneralPhoto && missingPhotoItems.length === 0) {
         pendingRecord = {
           id: `${formOutletId}-${selectedDate}-show${formShowNumber}-${formToiletType}`,
           date: selectedDate,
@@ -1199,14 +1199,24 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return;
     }
 
-    if (missingPhotoItems.length > 0) {
+    if (missingGeneralPhoto || missingPhotoItems.length > 0) {
       const labels = missingPhotoItems
         .slice(0, 4)
         .map((ci) => (ci.key === 'urinoir' && formToiletType === 'Wanita' ? 'Dispenser FHU' : ci.label))
         .join(', ');
-      setErrorMessage(
-        `Wajib mengambil foto pada seluruh ${CHECKLIST_ITEMS.length} titik pengecekan Show ${formShowNumber}! (${missingPhotoItems.length} titik belum ada foto: ${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
-      );
+      if (missingGeneralPhoto && missingPhotoItems.length > 0) {
+        setErrorMessage(
+          `Wajib mengambil Foto General Toilet (ber-watermark waktu) dan foto bukti untuk titik Rusak (R) pada Show ${formShowNumber} (${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
+        );
+      } else if (missingGeneralPhoto) {
+        setErrorMessage(
+          `Wajib mengambil 1 Foto General Toilet (ber-watermark waktu) pada Show ${formShowNumber} terlebih dahulu!`
+        );
+      } else {
+        setErrorMessage(
+          `Wajib mengambil foto bukti pada titik ceklis yang berstatus Rusak (R) di Show ${formShowNumber}! (${missingPhotoItems.length} titik Rusak belum ada foto: ${labels}${missingPhotoItems.length > 4 ? ', dll' : ''}).`
+        );
+      }
       return;
     }
 
@@ -1993,14 +2003,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </div>
               </div>
 
-              {/* 16 Checkpoints Matrix Cards Layout with DROPDOWN (+ PHOTO CAPTURE FOR PILOT OUTLET) */}
+              {/* Checkpoints Matrix Cards Layout + General Photo & Rusak-only Photo Capture */}
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center space-x-2">
                     <Sparkles className="w-4 h-4 text-amber-600" />
                     <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
                       {isPhotoRequiredForDate
-                        ? `${CHECKLIST_ITEMS.length} Titik Pengecekan Sanitasi & Foto Bukti`
+                        ? `${CHECKLIST_ITEMS.length} Titik Pengecekan Sanitasi & Foto General / Rusak`
                         : `${CHECKLIST_ITEMS.length} Titik Pengecekan Sanitasi`}{' '}
                       — SHOW {formShowNumber}
                     </h3>
@@ -2013,11 +2023,20 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           Pilot Foto: Alam Sutera XXI
                         </span>
                         {(() => {
-                          const attachedCount = getAttachedPhotoCount(
-                            activePhotoDrafts,
-                            existingRecord?.photos
+                          const hasGeneralPhoto = Boolean(
+                            activePhotoDrafts.general || existingRecord?.photos?.general
                           );
-                          const isAllPhotosReady = attachedCount === CHECKLIST_ITEMS.length;
+                          const rusakItems = CHECKLIST_ITEMS.filter(
+                            (ci) => checklist[ci.key as keyof ToiletChecklist] === 'R'
+                          );
+                          const attachedRusakCount = rusakItems.filter((ci) => {
+                            const k = ci.key as keyof ToiletChecklist;
+                            return Boolean(activePhotoDrafts[k] || existingRecord?.photos?.[k]);
+                          }).length;
+                          const requiredTotal = 1 + rusakItems.length;
+                          const readyRequiredCount =
+                            (hasGeneralPhoto ? 1 : 0) + attachedRusakCount;
+                          const isAllPhotosReady = readyRequiredCount === requiredTotal;
                           return (
                             <span
                               className={`px-2.5 py-1 rounded-xl text-[11px] font-black border flex items-center space-x-1.5 ${
@@ -2027,7 +2046,14 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                               }`}
                             >
                               <Camera className="w-3.5 h-3.5" />
-                              <span>Foto Terlampir: {attachedCount} / {CHECKLIST_ITEMS.length} Titik</span>
+                              <span>
+                                Foto Wajib: {readyRequiredCount}/{requiredTotal} (General{' '}
+                                {hasGeneralPhoto ? '✓' : 'Belum'}
+                                {rusakItems.length > 0
+                                  ? ` · Rusak ${attachedRusakCount}/${rusakItems.length}`
+                                  : ''}
+                                )
+                              </span>
                             </span>
                           );
                         })()}
@@ -2063,7 +2089,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                         <span className="font-black">Google Drive Pusat Belum Tersambung:</span>{' '}
                         <span className="font-medium">
                           {roleStr === 'admin'
-                            ? 'Klik "Setup Google Drive" agar foto dari seluruh outlet otomatis tersimpan rapi per tanggal di Google Drive Anda.'
+                            ? 'Klik "Setup Google Drive" agar foto inspeksi otomatis tersimpan rapi per tanggal di Google Drive Anda.'
                             : 'Mohon info Admin untuk menghubungkan Google Drive Pusat agar form foto dapat dikirim.'}
                         </span>
                       </div>
@@ -2080,6 +2106,162 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   </div>
                 )}
 
+                {/* Foto General Toilet (Wajib dengan Watermark Waktu untuk Outlet Pilot Alam Sutera XXI) */}
+                {(isPhotoRequiredForDate ||
+                  Boolean(activePhotoDrafts.general || existingRecord?.photos?.general)) && (() => {
+                  const generalDraft = activePhotoDrafts.general;
+                  const generalSaved = existingRecord?.photos?.general;
+                  const generalPreviewSrc =
+                    generalDraft?.dataUrl || generalSaved?.thumbnailUrl || generalSaved?.url || '';
+                  const generalFullSrc =
+                    generalDraft?.dataUrl || generalSaved?.url || generalSaved?.thumbnailUrl || '';
+                  const isProcessingGeneral = processingPhotoKey === 'general';
+                  const capturedTimeLabel = (() => {
+                    const ts = generalDraft?.capturedAt || generalSaved?.capturedAt;
+                    if (!ts) return '';
+                    const d = new Date(ts);
+                    if (isNaN(d.getTime())) return '';
+                    return d.toLocaleTimeString('id-ID', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    });
+                  })();
+
+                  return (
+                    <div
+                      className={`p-3.5 rounded-2xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        generalPreviewSrc
+                          ? 'bg-emerald-50/50 border-emerald-300'
+                          : 'bg-amber-50/60 border-amber-300'
+                      }`}
+                    >
+                      <div className="flex items-start space-x-3 min-w-0">
+                        <div className="p-2.5 rounded-xl bg-white border border-amber-200 text-amber-600 shadow-2xs shrink-0">
+                          <Camera className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-black text-slate-900">
+                              Foto General Toilet ({formToiletType}) — Show {formShowNumber}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                                generalPreviewSrc
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-rose-600 text-white'
+                              }`}
+                            >
+                              {generalPreviewSrc ? '✓ Sudah Foto' : 'WAJIB'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                            Ambil 1 foto keseluruhan area toilet. Foto otomatis dilengkapi{' '}
+                            <strong>watermark Tanggal &amp; Jam WIB</strong>, Outlet, dan Nomor Show.
+                            {capturedTimeLabel && (
+                              <span className="ml-1.5 text-emerald-700 font-bold">
+                                (Diambil pukul {capturedTimeLabel} WIB)
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            Foto per titik di bawah hanya wajib diambil apabila ada point berstatus{' '}
+                            <strong className="text-rose-700">R (Rusak)</strong>. Untuk status{' '}
+                            <strong className="text-amber-700">K (Kurang)</strong> sifatnya opsional.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isProcessingGeneral ? (
+                          <div className="h-16 w-28 rounded-xl bg-amber-100 border border-amber-300 flex flex-col items-center justify-center text-[10px] font-bold text-amber-900">
+                            <Loader2 className="w-4 h-4 animate-spin mb-0.5" />
+                            <span>Watermark...</span>
+                          </div>
+                        ) : generalPreviewSrc ? (
+                          <div className="flex items-center gap-2">
+                            <div
+                              onClick={() =>
+                                setPreviewDraftPhoto({
+                                  label: `Foto General Toilet (${formToiletType}) — Show ${formShowNumber}`,
+                                  url: generalFullSrc,
+                                })
+                              }
+                              className="relative h-16 w-24 rounded-xl overflow-hidden border-2 border-emerald-400 bg-slate-900 cursor-pointer group shrink-0"
+                              title="Klik untuk perbesar foto & lihat watermark waktu"
+                            >
+                              <img
+                                src={generalPreviewSrc}
+                                alt="Foto General Toilet"
+                                className="w-full h-full object-cover group-hover:scale-105 transition"
+                              />
+                              <span className="absolute bottom-1 right-1 p-0.5 rounded bg-slate-900/80 text-white">
+                                <ZoomIn className="w-3 h-3" />
+                              </span>
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label
+                                className={`px-2.5 py-1.5 rounded-xl bg-white hover:bg-amber-50 border border-slate-300 text-[11px] font-extrabold text-slate-700 flex items-center justify-center space-x-1 transition ${
+                                  !currentShowUnlocked
+                                    ? 'opacity-50 pointer-events-none'
+                                    : 'cursor-pointer'
+                                }`}
+                              >
+                                <Camera className="w-3.5 h-3.5 text-amber-600" />
+                                <span>Foto Ulang</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  capture="environment"
+                                  disabled={!currentShowUnlocked}
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    handleCapturePhoto('general', -1, 'Foto General Toilet', f);
+                                    e.target.value = '';
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                              {generalDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDraftPhoto('general')}
+                                  className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[10px] font-bold text-rose-700 cursor-pointer"
+                                >
+                                  Hapus Draft
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <label
+                            className={`px-4 py-3 rounded-xl border-2 border-dashed flex items-center justify-center space-x-2 text-xs font-extrabold transition ${
+                              !currentShowUnlocked
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                                : 'bg-white hover:bg-amber-100/70 border-amber-400 text-amber-900 cursor-pointer shadow-2xs'
+                            }`}
+                          >
+                            <Camera className="w-4 h-4 text-amber-600" />
+                            <span>Ambil Foto General</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              disabled={!currentShowUnlocked}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                handleCapturePhoto('general', -1, 'Foto General Toilet', f);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Responsive Grid container for all checklist items */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-5 gap-3">
                   {CHECKLIST_ITEMS.map((item, idx) => {
@@ -2095,6 +2277,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                       draftPhoto?.dataUrl || savedPhoto?.thumbnailUrl || savedPhoto?.url || '';
                     const fullSrc = draftPhoto?.dataUrl || savedPhoto?.url || savedPhoto?.thumbnailUrl || '';
                     const isProcessingThis = processingPhotoKey === String(itemKey);
+                    const isRusakPhotoRequired = isPhotoRequiredForDate && currentVal === 'R';
+                    const shouldShowPhotoSlot = isPhotoRequiredForDate
+                      ? currentVal === 'R' ||
+                        currentVal === 'K' ||
+                        Boolean(draftPhoto) ||
+                        Boolean(savedPhoto)
+                      : Boolean(savedPhoto);
 
                     return (
                       <div
@@ -2158,8 +2347,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           </select>
                         </div>
 
-                        {/* Camera / Photo Capture Slot (Hanya aktif untuk Pilot Alam Sutera XXI atau jika sudah ada foto tersimpan) */}
-                        {(isPhotoRequiredForDate || Boolean(savedPhoto)) && (
+                        {/* Camera / Photo Capture Slot: wajib jika Rusak (R), opsional jika Kurang (K), atau tampil jika sudah ada foto tersimpan */}
+                        {shouldShowPhotoSlot && (
                         <div className="pt-1 border-t border-slate-200/70">
                           {isProcessingThis ? (
                             <div className="h-14 rounded-xl bg-amber-50 border border-amber-200 flex flex-col items-center justify-center text-[10px] font-bold text-amber-800">
@@ -2228,13 +2417,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                               className={`h-14 w-full rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold transition ${
                                 !currentShowUnlocked
                                   ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                  : isPhotoRequiredForDate
-                                  ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-800 cursor-pointer'
-                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-600 cursor-pointer'
+                                  : isRusakPhotoRequired
+                                  ? 'bg-rose-50 hover:bg-rose-100 border-rose-400 text-rose-800 cursor-pointer'
+                                  : 'bg-white hover:bg-amber-50 border-slate-300 text-slate-600 cursor-pointer'
                               }`}
                             >
                               <Camera className="w-4 h-4" />
-                              <span>{isPhotoRequiredForDate ? 'Foto Wajib' : 'Foto'}</span>
+                              <span>{isRusakPhotoRequired ? 'Foto Wajib (R)' : 'Foto (Opsional)'}</span>
                               <input
                                 type="file"
                                 accept="image/*"

@@ -1,7 +1,7 @@
-import { ToiletChecklist, ToiletInspectionPhoto } from '../types';
+import { ToiletInspectionPhoto, ToiletPhotoSlotKey } from '../types';
 
 export interface CapturedInspectionPhotoDraft {
-  itemKey: keyof ToiletChecklist;
+  itemKey: ToiletPhotoSlotKey;
   itemLabel: string;
   dataUrl: string;
   base64: string;
@@ -16,8 +16,8 @@ export interface PhotoWatermarkMeta {
   date: string;
   toiletType: 'Pria' | 'Wanita';
   showNumber: number;
-  itemIndex: number; // 1..16
-  itemKey: keyof ToiletChecklist;
+  itemIndex: number; // 0 for general photo, 1..20 for checklist items
+  itemKey: ToiletPhotoSlotKey;
   itemLabel: string;
 }
 
@@ -89,14 +89,19 @@ export async function processInspectionPhoto(
     ctx.fillStyle = '#f8fafc';
     ctx.font = `600 ${fontSizeBottom}px system-ui, -apple-system, sans-serif`;
     const numStr = String(meta.itemIndex).padStart(2, '0');
-    const bottomLine = `${numStr}. ${meta.itemLabel}  |  ${meta.date} ${timeStr} WIB`;
+    const isGeneral = meta.itemKey === 'general';
+    const bottomLine = isGeneral
+      ? `General Toilet  |  ${meta.date} • ${timeStr} WIB`
+      : `${numStr}. ${meta.itemLabel}  |  ${meta.date} • ${timeStr} WIB`;
     ctx.fillText(bottomLine, padX, targetH - Math.round(barHeight * 0.18), targetW - padX * 2);
 
     const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
     const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
     const approxBytes = Math.round((base64.length * 3) / 4);
     const safeLabel = meta.itemLabel.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-    const fileName = `${numStr}_${safeLabel || meta.itemKey}.jpg`;
+    const fileName = isGeneral
+      ? `00_General_Toilet.jpg`
+      : `${numStr}_${safeLabel || meta.itemKey}.jpg`;
 
     return {
       itemKey: meta.itemKey,
@@ -143,10 +148,10 @@ export async function uploadInspectionPhotoDraftsToDrive(params: {
   inspectorName: string;
   drafts: CapturedInspectionPhotoDraft[];
   onProgress?: (uploadedCount: number, totalCount: number) => void;
-}): Promise<Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>>> {
+}): Promise<Partial<Record<ToiletPhotoSlotKey, ToiletInspectionPhoto>>> {
   const { drafts, onProgress } = params;
   const total = drafts.length;
-  const resultMap: Partial<Record<keyof ToiletChecklist, ToiletInspectionPhoto>> = {};
+  const resultMap: Partial<Record<ToiletPhotoSlotKey, ToiletInspectionPhoto>> = {};
   if (total === 0) return resultMap;
 
   // Upload in batches of 8 photos so Google Apps Script stays fast & never hits timeouts on mobile 4G
@@ -202,7 +207,7 @@ export async function uploadInspectionPhotoDraftsToDrive(params: {
     }
 
     for (const item of json.results) {
-      const k = item.itemKey as keyof ToiletChecklist;
+      const k = item.itemKey as ToiletPhotoSlotKey;
       const matchingDraft = chunk.find((c) => c.itemKey === k);
       resultMap[k] = {
         fileId: item.fileId,
