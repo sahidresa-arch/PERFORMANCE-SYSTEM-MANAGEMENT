@@ -163,6 +163,7 @@ const PHOTO_TRIAL_OUTLET_IDS = new Set([
   'apar-extra-cafe-alam-sutera-xxi',
   'apar-extra-premiere-alam-sutera-xxi',
   'apar-extra-imax-alam-sutera-xxi',
+  'the-park-sawangan-xxi',
 ]);
 
 const isPhotoTrialOutlet = (
@@ -175,7 +176,8 @@ const isPhotoTrialOutlet = (
   return (
     PHOTO_TRIAL_OUTLET_IDS.has(rawId) ||
     PHOTO_TRIAL_OUTLET_IDS.has(migratedId) ||
-    upperName.includes('ALAM SUTERA')
+    upperName.includes('ALAM SUTERA') ||
+    upperName.includes('THE PARK SAWANGAN')
   );
 };
 
@@ -621,6 +623,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         m.pullToiletAssetsNow(),
         m.pullToiletDamageHistoryNow(),
       ]);
+      StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
       reloadInspections();
       reloadToiletAssets();
       reloadDamageHistory();
@@ -666,6 +669,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             ]);
             if (dateChanged) reloadInspections();
           }
+          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
           reloadInspections();
           reloadToiletAssets();
           reloadDamageHistory();
@@ -690,6 +694,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             refreshPendingSyncCount();
           }
           await m.pullAllRemoteToLocal(false);
+          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
           reloadInspections();
           reloadDamageHistory();
         })
@@ -708,6 +713,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             }
           }
           await m.pullAllRemoteToLocal(false);
+          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
           reloadInspections();
           reloadToiletAssets();
           reloadDamageHistory();
@@ -2272,7 +2278,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                     {isPhotoRequiredForDate && (
                       <>
                         <span className="px-2.5 py-1 rounded-xl text-[10px] font-black border bg-sky-50 text-sky-900 border-sky-300 uppercase tracking-wide">
-                          Pilot Foto: Alam Sutera XXI
+                          Pilot Foto: {selectedOutlet.name}
                         </span>
                         {(() => {
                           const hasGeneralPhoto = Boolean(

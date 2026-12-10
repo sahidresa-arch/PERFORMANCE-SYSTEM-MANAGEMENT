@@ -460,12 +460,16 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
     StorageService.getToiletAssets()
   );
   const [damageHistory, setDamageHistory] = useState<ToiletDamageHistoryRecord[]>(() =>
-    StorageService.getToiletDamageHistory()
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true })
   );
 
   // Sync toilet assets & damage history + listen to live storage updates
   useEffect(() => {
-    const reload = () => {
+    const reload = (e?: any) => {
+      const evType = e?.detail?.type;
+      if (evType === 'inspection') {
+        StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+      }
       setToiletAssets(StorageService.getToiletAssets());
       setDamageHistory(StorageService.getToiletDamageHistory());
     };
@@ -483,9 +487,15 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
           pulls.push(m.pullToiletDamageHistoryNow());
         }
         if (pulls.length > 0) {
-          return Promise.all(pulls).then(() => reload());
+          return Promise.all(pulls).then(() => {
+            StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+            reload();
+          });
         }
-        return m.pullAllRemoteToLocal?.(false).then(() => reload());
+        return m.pullAllRemoteToLocal?.(false).then(() => {
+          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+          reload();
+        });
       })
       .catch(() => {});
 

@@ -11,6 +11,7 @@ import {
   CashierDailyPerformanceRecord,
   CashierMonthlyProductRecord,
   DailySectionSalesRecord,
+  ToiletDamageHistoryRecord,
 } from '../types';
 import { resolveMigratedOutletId } from './data/aparExtraOutlets';
 import {
@@ -2564,6 +2565,7 @@ export async function mergeRemoteInspectionsForDateToLocal(date: string): Promis
   const finalList = Array.from(mergedMap.values());
   if (updated) {
     StorageService.saveMergedInspectionsList(finalList);
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
     StorageService.broadcastChange('inspection');
   }
 
@@ -2702,6 +2704,7 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
           .filter(Boolean) as ToiletInspectionRecord[];
         if (fastNorm.length > 0) {
           StorageService.saveMergedInspectionsList(fastNorm);
+          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
           StorageService.broadcastChange('inspection');
         }
       }
@@ -2748,6 +2751,7 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
 
   if (updated) {
     StorageService.saveMergedInspectionsList(finalList);
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
     StorageService.broadcastChange('inspection');
   }
 
@@ -4016,13 +4020,37 @@ async function executeAdditionalModulesUpsert(
     }
 
     if (modules.includes('toilet_damage_history')) {
-      const damageHistory = StorageService.getToiletDamageHistory();
+      let remoteDamageShows: any[] = [];
+      try {
+        const { data: remoteDmgRow } = await client
+          .from('cinema_sales')
+          .select('shows')
+          .eq('id', '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__')
+          .maybeSingle();
+        if (remoteDmgRow && Array.isArray(remoteDmgRow.shows)) {
+          remoteDamageShows = remoteDmgRow.shows;
+        }
+      } catch {
+        // fallback to local list if pre-fetch fails
+      }
+
+      const mergedDamageHistory = mergeToiletDamageHistoryPayload(
+        StorageService.getToiletDamageHistory(),
+        remoteDamageShows
+      );
+
+      const curDmgRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
+      const nextDmgRaw = JSON.stringify(mergedDamageHistory);
+      if (curDmgRaw !== nextDmgRaw) {
+        StorageService.saveToiletDamageHistoryList(mergedDamageHistory, true);
+      }
+
       recordSyncTimestamp('__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__', nowIso, true);
       rowsToUpsert.push({
         id: '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
         outlet_id: '__SYSTEM_SYNC__',
         date: '2026-01-01',
-        shows: damageHistory,
+        shows: mergedDamageHistory,
         updated_at: nowIso,
       });
     }
@@ -4622,29 +4650,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
 
     const damageHistoryRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__');
     if (damageHistoryRow && Array.isArray(damageHistoryRow.shows)) {
-      const localHistory = StorageService.getToiletDamageHistory();
-      const map = new Map<string, any>();
-      localHistory.forEach((h) => {
-        if (h && h.id) {
-          map.set(h.id, h);
-        }
-      });
-      damageHistoryRow.shows.forEach((rh: any) => {
-        if (!rh || !rh.id || !rh.outletId || !rh.itemKey) return;
-        const normOutletId = resolveMigratedOutletId(String(rh.outletId));
-        const normalizedRemote = { ...rh, outletId: normOutletId };
-        const existing = map.get(String(rh.id));
-        if (!existing) {
-          map.set(String(rh.id), normalizedRemote);
-          return;
-        }
-        const remoteTs = String(normalizedRemote.updatedAt || '');
-        const localTs = String(existing.updatedAt || '');
-        if (remoteTs >= localTs) {
-          map.set(String(rh.id), normalizedRemote);
-        }
-      });
-      const mergedHistory = Array.from(map.values());
+      const mergedHistory = mergeToiletDamageHistoryPayload(
+        StorageService.getToiletDamageHistory(),
+        damageHistoryRow.shows
+      );
       const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
       const nextRaw = JSON.stringify(mergedHistory);
       if (curRaw !== nextRaw) {
@@ -5228,6 +5237,7 @@ function mergeAndBroadcastRealtimeInspections(items: ToiletInspectionRecord[]): 
 
   if (updated) {
     StorageService.saveMergedInspectionsList(Array.from(mergedMap.values()));
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
     StorageService.broadcastChange('inspection');
   }
   return updated;
@@ -5314,29 +5324,111 @@ function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
   }
 }
 
+function mergeToiletDamageHistoryPayload(
+  localHistory: ToiletDamageHistoryRecord[],
+  remoteShows: any[]
+): ToiletDamageHistoryRecord[] {
+  const deletedSet = StorageService.getDeletedDamageSignatures();
+  const byId = new Map<string, ToiletDamageHistoryRecord>();
+
+  const absorb = (raw: any, preferNewerEqual: boolean) => {
+    if (!raw || !raw.id || !raw.outletId || !raw.itemKey) return;
+    const normOutletId = resolveMigratedOutletId(String(raw.outletId));
+    const toiletType: 'Pria' | 'Wanita' = raw.toiletType === 'Wanita' ? 'Wanita' : 'Pria';
+    const sig = `${normOutletId}_${toiletType}_${String(raw.itemKey)}_${String(raw.startDate || '')}`;
+    if (deletedSet.has(String(raw.id)) || deletedSet.has(sig)) return;
+
+    const normalized: ToiletDamageHistoryRecord = {
+      ...raw,
+      id: String(raw.id),
+      outletId: normOutletId,
+      status: raw.status === 'FIXED' ? 'FIXED' : 'OPEN',
+      toiletType,
+      startShow: Number(raw.startShow) || 1,
+      lastDamagedShow: Number(raw.lastDamagedShow) || Number(raw.startShow) || 1,
+      updatedAt: String(raw.updatedAt || raw.fixedDate || raw.lastDamagedDate || raw.startDate || ''),
+    };
+    const existing = byId.get(normalized.id);
+    if (!existing) {
+      byId.set(normalized.id, normalized);
+      return;
+    }
+    const incomingNewer = preferNewerEqual
+      ? normalized.updatedAt >= existing.updatedAt
+      : normalized.updatedAt > existing.updatedAt;
+    if (incomingNewer) {
+      byId.set(normalized.id, {
+        ...normalized,
+        outletName: normalized.outletName || existing.outletName,
+        brand: normalized.brand || existing.brand,
+      });
+    } else if (!existing.outletName || !existing.brand) {
+      byId.set(normalized.id, {
+        ...existing,
+        outletName: existing.outletName || normalized.outletName,
+        brand: existing.brand || normalized.brand,
+      });
+    }
+  };
+
+  localHistory.forEach((h) => absorb(h, false));
+  (Array.isArray(remoteShows) ? remoteShows : []).forEach((rh) => absorb(rh, true));
+
+  const deduped = new Map<string, ToiletDamageHistoryRecord>();
+  const openByKey = new Map<string, string>();
+  Array.from(byId.values()).forEach((rec) => {
+    if (rec.status === 'OPEN') {
+      const openKey = `${rec.outletId}_${rec.toiletType}_${String(rec.itemKey)}`;
+      const existingOpenId = openByKey.get(openKey);
+      if (existingOpenId) {
+        const cur = deduped.get(existingOpenId);
+        if (cur && cur.status === 'OPEN') {
+          const isOlderStart =
+            rec.startDate < cur.startDate ||
+            (rec.startDate === cur.startDate && rec.startShow < cur.startShow);
+          const isNewerDmg =
+            rec.lastDamagedDate > cur.lastDamagedDate ||
+            (rec.lastDamagedDate === cur.lastDamagedDate &&
+              rec.lastDamagedShow >= cur.lastDamagedShow);
+          deduped.set(existingOpenId, {
+            ...cur,
+            outletName: cur.outletName || rec.outletName,
+            brand: cur.brand || rec.brand,
+            startDate: isOlderStart ? rec.startDate : cur.startDate,
+            startShow: isOlderStart ? rec.startShow : cur.startShow,
+            reportedBy: isOlderStart ? rec.reportedBy : cur.reportedBy,
+            lastDamagedDate: isNewerDmg ? rec.lastDamagedDate : cur.lastDamagedDate,
+            lastDamagedShow: isNewerDmg ? rec.lastDamagedShow : cur.lastDamagedShow,
+            notes: cur.notes || rec.notes,
+            updatedAt: rec.updatedAt >= cur.updatedAt ? rec.updatedAt : cur.updatedAt,
+          });
+          return;
+        }
+      }
+      openByKey.set(openKey, rec.id);
+    }
+    deduped.set(rec.id, rec);
+  });
+
+  return Array.from(deduped.values()).sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+    const cmpDate = (b.startDate || '').localeCompare(a.startDate || '');
+    if (cmpDate !== 0) return cmpDate;
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
+}
+
 function absorbRealtimeToiletDamageHistory(shows: any[], updatedAt?: string): void {
   if (!Array.isArray(shows)) return;
   if (updatedAt) {
     recordSyncTimestamp('__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__', String(updatedAt), false);
   }
-  const localHistory = StorageService.getToiletDamageHistory();
-  const map = new Map<string, any>();
-  localHistory.forEach((h) => {
-    if (h && h.id) {
-      map.set(h.id, h);
-    }
-  });
-  shows.forEach((rh: any) => {
-    if (!rh || !rh.id || !rh.outletId || !rh.itemKey) return;
-    const normOutletId = resolveMigratedOutletId(String(rh.outletId));
-    const normalizedRemote = { ...rh, outletId: normOutletId };
-    const existing = map.get(String(rh.id));
-    if (!existing || String(normalizedRemote.updatedAt || '') >= String(existing.updatedAt || '')) {
-      map.set(String(rh.id), normalizedRemote);
-    }
-  });
+  const mergedHistory = mergeToiletDamageHistoryPayload(
+    StorageService.getToiletDamageHistory(),
+    shows
+  );
   const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
-  const nextRaw = JSON.stringify(Array.from(map.values()));
+  const nextRaw = JSON.stringify(mergedHistory);
   if (curRaw !== nextRaw) {
     localStorage.setItem('cinema_xxi_toilet_damage_history', nextRaw);
     StorageService.broadcastChange('toilet-damage-history');
