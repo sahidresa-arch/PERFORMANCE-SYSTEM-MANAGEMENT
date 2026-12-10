@@ -589,11 +589,32 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
       return filteredOutlets[0].name;
     }
     if (!selectedAreaId) {
-      return isAreaScoped ? 'Area Kelolaan' : 'Semua Area';
+      if (isAreaScoped) {
+        const assignedIds =
+          hasAssignedAreas && currentUser?.assignedAreas
+            ? currentUser.assignedAreas
+            : currentUser?.areaId
+            ? [currentUser.areaId]
+            : [];
+        const names = assignedIds
+          .map((id) => areas.find((a) => a.id === id)?.name || id)
+          .filter(Boolean);
+        return names.length > 0 ? names.join(', ') : 'Area Kelolaan';
+      }
+      return 'Semua Area';
     }
     if (selectedAreaId === 'unassigned') return 'Belum Masuk Area';
     return areas.find((a) => a.id === selectedAreaId)?.name || 'Area Terpilih';
-  }, [selectedAreaId, areas, filteredOutlets, isManagerOrCleaner, isAreaScoped]);
+  }, [
+    selectedAreaId,
+    areas,
+    filteredOutlets,
+    isManagerOrCleaner,
+    isAreaScoped,
+    hasAssignedAreas,
+    currentUser?.assignedAreas,
+    currentUser?.areaId,
+  ]);
 
   const generatedDateLabel = useMemo(
     () =>

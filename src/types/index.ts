@@ -6,6 +6,7 @@ export interface User {
   outletId?: string; // If manager or cleaner, restricted to this outlet
   areaId?: string; // If area_manager, restricted to this area
   assignedAreas?: string[]; // Optional array of area IDs
+  allowedMenuGroups?: string[]; // Optional whitelist of menu groups (e.g. ['inspection']); empty array = unrestricted
   class?: string;
   classMigratedV3?: boolean;
   password?: string;

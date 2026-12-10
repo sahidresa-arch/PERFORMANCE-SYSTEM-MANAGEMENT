@@ -56,9 +56,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isCleaner = currentUser?.role === 'cleaner';
   const isQualityControl = currentUser?.role === 'quality_control';
   const isAdmin = currentUser?.role === 'admin';
+  const hasGroupRestriction =
+    Array.isArray(currentUser?.allowedMenuGroups) &&
+    currentUser!.allowedMenuGroups!.length > 0;
+  const isInspectionOnlyAreaManager =
+    !isCleaner &&
+    !isQualityControl &&
+    hasGroupRestriction &&
+    currentUser!.allowedMenuGroups!.length === 1 &&
+    currentUser!.allowedMenuGroups![0] === 'inspection';
+  const canShowGroup = (grp: string) =>
+    !hasGroupRestriction || currentUser!.allowedMenuGroups!.includes(grp);
 
   const getGroupForMenu = (menu: string): string | null => {
-    if (isCleaner) return 'inspection';
+    if (isCleaner || isInspectionOnlyAreaManager) return 'inspection';
     if (isQualityControl) {
       if (menu.startsWith('maintenance_')) return 'maintenance';
       return 'inspection';
@@ -83,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (targetGroup) {
       setOpenGroup(targetGroup);
     }
-  }, [activeMenu, isCleaner, isQualityControl]);
+  }, [activeMenu, isCleaner, isQualityControl, isInspectionOnlyAreaManager]);
 
   const toggleGroup = (groupName: string) => {
     setOpenGroup((prev) => (prev === groupName ? null : groupName));
@@ -465,42 +476,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </>
             ))}
           </div>
-        ) : (
-          <>
-            {/* Dashboard Utama */}
-            {renderStandaloneMainButton('dashboard', 'Dashboard', LayoutDashboard)}
+        ) : isInspectionOnlyAreaManager ? (
+          <div className="space-y-1.5">
+            {!collapsed && (
+              <span className="px-3 text-[10px] font-bold text-[#6D28D9] uppercase tracking-wider block mb-1">
+                Akses Area Manager
+              </span>
+            )}
 
-            {/* 1. SALES SYSTEM ACCORDION */}
-            {renderAccordionSection('sales', 'Sales System', DollarSign, isSalesActive, (
-              <>
-                {renderSubMenuItem('sales_performance', 'Performance Dashboard', BarChart3, 0)}
-                {renderSubMenuItem('sales_input', 'Input Data Sales', CalendarDays, 1)}
-                {renderSubMenuItem('sales_rekap_daily', 'Tabel Rekap Daily', FileSpreadsheet, 2)}
-                {renderSubMenuItem('sales_baking', 'Penjualan Baking', UtensilsCrossed, 3)}
-                {renderSubMenuItem('sales_kpi_summary', 'KPI Summary', Target, 4)}
-                {renderSubMenuItem('sales_google_slide', 'Google Slide KPI', Presentation, 5)}
-              </>
-            ))}
-
-            {/* 2. PERFORMANCE SDM ACCORDION */}
-            {renderAccordionSection('sdm', 'Performance SDM', Trophy, isSdmActive, (
-              <>
-                {renderSubMenuItem('sdm_input', 'Input Sales & Item Kasir', UserCheck, 0)}
-                {renderSubMenuItem('sdm_leaderboard', 'Ranking & Leaderboard Kasir', Trophy, 1)}
-                {renderSubMenuItem('sdm_beverage_category', 'Produk Perkategori', CupSoda, 2)}
-              </>
-            ))}
-
-            {/* 3. OKUPANSI RATE ACCORDION */}
-            {renderAccordionSection('occupancy', 'Okupansi Rate', Film, isOccupancyActive, (
-              <>
-                {renderSubMenuItem('occupancy_rekap', 'Rekap Okupansi Outlet', FileSpreadsheet, 0)}
-                {renderSubMenuItem('occupancy_market_intel', 'Market Intelligence', Compass, 1)}
-                {renderSubMenuItem('occupancy_movie_history', 'History Rekap Film', History, 2)}
-              </>
-            ))}
-
-            {/* 3. CARD INSPECTION ACCORDION */}
+            {/* CARD INSPECTION ACCORDION */}
             {renderAccordionSection('inspection', 'Card Inspection', ClipboardCheck, isInspectionActive, (
               <>
                 {renderSubMenuItem('inspection_dashboard', 'Dashboard Higienitas', LayoutDashboard, 0)}
@@ -510,42 +494,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {renderSubMenuItem('inspection_slide', 'Slide', Presentation, 4)}
               </>
             ))}
+          </div>
+        ) : (
+          <>
+            {/* Dashboard Utama */}
+            {canShowGroup('dashboard') &&
+              renderStandaloneMainButton('dashboard', 'Dashboard', LayoutDashboard)}
+
+            {/* 1. SALES SYSTEM ACCORDION */}
+            {canShowGroup('sales') &&
+              renderAccordionSection('sales', 'Sales System', DollarSign, isSalesActive, (
+                <>
+                  {renderSubMenuItem('sales_performance', 'Performance Dashboard', BarChart3, 0)}
+                  {renderSubMenuItem('sales_input', 'Input Data Sales', CalendarDays, 1)}
+                  {renderSubMenuItem('sales_rekap_daily', 'Tabel Rekap Daily', FileSpreadsheet, 2)}
+                  {renderSubMenuItem('sales_baking', 'Penjualan Baking', UtensilsCrossed, 3)}
+                  {renderSubMenuItem('sales_kpi_summary', 'KPI Summary', Target, 4)}
+                  {renderSubMenuItem('sales_google_slide', 'Google Slide KPI', Presentation, 5)}
+                </>
+              ))}
+
+            {/* 2. PERFORMANCE SDM ACCORDION */}
+            {canShowGroup('sdm') &&
+              renderAccordionSection('sdm', 'Performance SDM', Trophy, isSdmActive, (
+                <>
+                  {renderSubMenuItem('sdm_input', 'Input Sales & Item Kasir', UserCheck, 0)}
+                  {renderSubMenuItem('sdm_leaderboard', 'Ranking & Leaderboard Kasir', Trophy, 1)}
+                  {renderSubMenuItem('sdm_beverage_category', 'Produk Perkategori', CupSoda, 2)}
+                </>
+              ))}
+
+            {/* 3. OKUPANSI RATE ACCORDION */}
+            {canShowGroup('occupancy') &&
+              renderAccordionSection('occupancy', 'Okupansi Rate', Film, isOccupancyActive, (
+                <>
+                  {renderSubMenuItem('occupancy_rekap', 'Rekap Okupansi Outlet', FileSpreadsheet, 0)}
+                  {renderSubMenuItem('occupancy_market_intel', 'Market Intelligence', Compass, 1)}
+                  {renderSubMenuItem('occupancy_movie_history', 'History Rekap Film', History, 2)}
+                </>
+              ))}
+
+            {/* 3. CARD INSPECTION ACCORDION */}
+            {canShowGroup('inspection') &&
+              renderAccordionSection('inspection', 'Card Inspection', ClipboardCheck, isInspectionActive, (
+                <>
+                  {renderSubMenuItem('inspection_dashboard', 'Dashboard Higienitas', LayoutDashboard, 0)}
+                  {renderSubMenuItem('inspection_form', 'Form Inspeksi Toilet', CheckSquare, 1)}
+                  {renderSubMenuItem('inspection_assets', 'Data Aset Toilet', Database, 2)}
+                  {renderSubMenuItem('inspection_damage_history', 'Data Riwayat Asset', History, 3)}
+                  {renderSubMenuItem('inspection_slide', 'Slide', Presentation, 4)}
+                </>
+              ))}
 
             {/* 4. ACCOUNTING ACCORDION */}
-            {renderAccordionSection('accounting', 'Accounting', Calculator, isAccountingActive, (
-              <>
-                {renderSubMenuItem('accounting_bopo', 'BOPO', DollarSign, 0)}
-              </>
-            ))}
+            {canShowGroup('accounting') &&
+              renderAccordionSection('accounting', 'Accounting', Calculator, isAccountingActive, (
+                <>
+                  {renderSubMenuItem('accounting_bopo', 'BOPO', DollarSign, 0)}
+                </>
+              ))}
 
             {/* 5. HC AREA ACCORDION */}
-            {renderAccordionSection('hc', 'HC Area', Users, isHcActive, (
-              <>
-                {renderSubMenuItem('hc_employees', 'Data Karyawan', Users, 0)}
-                {renderSubMenuItem('hc_kpi', 'KPI Karyawan', Target, 1)}
-              </>
-            ))}
+            {canShowGroup('hc') &&
+              renderAccordionSection('hc', 'HC Area', Users, isHcActive, (
+                <>
+                  {renderSubMenuItem('hc_employees', 'Data Karyawan', Users, 0)}
+                  {renderSubMenuItem('hc_kpi', 'KPI Karyawan', Target, 1)}
+                </>
+              ))}
 
             {/* 6. MAINTENANCE ACCORDION */}
-            {renderAccordionSection('maintenance', 'Maintenance', Wrench, isMaintenanceActive, (
-              <>
-                {renderSubMenuItem('maintenance_kursi', 'Kursi Studio', Armchair, 0)}
-                {renderSubMenuItem('maintenance_karpet', 'Karpet', Layers, 1)}
-                {renderSubMenuItem('maintenance_filter_air', 'Filter Air', Droplets, 2)}
-                {renderSubMenuItem('maintenance_lampu_uv', 'Lampu Uv', Sun, 3)}
-                {renderSubMenuItem('maintenance_apar', 'APAR', Flame, 4)}
-              </>
-            ))}
+            {canShowGroup('maintenance') &&
+              renderAccordionSection('maintenance', 'Maintenance', Wrench, isMaintenanceActive, (
+                <>
+                  {renderSubMenuItem('maintenance_kursi', 'Kursi Studio', Armchair, 0)}
+                  {renderSubMenuItem('maintenance_karpet', 'Karpet', Layers, 1)}
+                  {renderSubMenuItem('maintenance_filter_air', 'Filter Air', Droplets, 2)}
+                  {renderSubMenuItem('maintenance_lampu_uv', 'Lampu Uv', Sun, 3)}
+                  {renderSubMenuItem('maintenance_apar', 'APAR', Flame, 4)}
+                </>
+              ))}
 
             {/* 7. LOST N FOUND STANDALONE MENU */}
-            <div>
-              {renderStandaloneMainButton('lost_and_found', 'Lost N Found', PackageSearch)}
-            </div>
+            {canShowGroup('lost_and_found') && (
+              <div>
+                {renderStandaloneMainButton('lost_and_found', 'Lost N Found', PackageSearch)}
+              </div>
+            )}
 
             {/* 9. GOOGLE REVIEW STANDALONE MENU */}
-            <div>
-              {renderStandaloneMainButton('google_review', 'Google Review', MapPin)}
-            </div>
+            {canShowGroup('google_review') && (
+              <div>
+                {renderStandaloneMainButton('google_review', 'Google Review', MapPin)}
+              </div>
+            )}
 
             {/* Admin Management */}
             {isAdmin && (

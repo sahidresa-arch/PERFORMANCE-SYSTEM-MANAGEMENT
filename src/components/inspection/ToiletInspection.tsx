@@ -1556,11 +1556,32 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     [filteredOutlets, dashboardStartIndex, dashboardPageSize]
   );
 
+  const scopedAreaDisplayLabel = useMemo(() => {
+    if (!isAreaScoped) return '';
+    const assignedIds =
+      hasAssignedAreas && currentUser?.assignedAreas
+        ? currentUser.assignedAreas
+        : currentUser?.areaId
+        ? [currentUser.areaId]
+        : [];
+    const names = assignedIds
+      .map((id) => areas.find((a) => a.id === id)?.name || id)
+      .filter(Boolean);
+    return names.length > 0 ? names.join(', ') : 'Area Kelolaan';
+  }, [
+    isAreaScoped,
+    hasAssignedAreas,
+    currentUser?.assignedAreas,
+    currentUser?.areaId,
+    areas,
+  ]);
+
   const selectedAreaLabel = useMemo(() => {
+    if (isAreaScoped) return scopedAreaDisplayLabel;
     if (!selectedAreaId) return 'Semua Area';
     if (selectedAreaId === 'unassigned') return 'Belum Masuk Area';
     return areas.find((a) => a.id === selectedAreaId)?.name || 'Area Terpilih';
-  }, [selectedAreaId, areas]);
+  }, [isAreaScoped, scopedAreaDisplayLabel, selectedAreaId, areas]);
 
   // Calculate detailed compliance per outlet (mengikuti Filter Area / Outlet yang sedang aktif)
   const outletsCompliance = useMemo(
@@ -3538,7 +3559,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   disabled={Boolean(isManagerOrCleaner || isAreaScoped)}
                   className="w-full text-xs font-bold px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 focus:border-amber-400 disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  <option value="">Semua Area ({areaCounts.all})</option>
+                  <option value="">
+                    {isAreaScoped
+                      ? `${scopedAreaDisplayLabel} (${areaCounts.all})`
+                      : `Semua Area (${areaCounts.all})`}
+                  </option>
                   {areas.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name} ({areaCounts.byAreaId[a.id] || 0})

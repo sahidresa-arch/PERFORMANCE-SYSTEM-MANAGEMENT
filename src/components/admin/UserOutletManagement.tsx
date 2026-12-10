@@ -87,6 +87,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
   const [newUserClass, setNewUserClass] = useState<string>(outlets[0]?.class || 'B');
   const [newUserAreaId, setNewUserAreaId] = useState(areas[0]?.id || '');
   const [newUserAreaIds, setNewUserAreaIds] = useState<string[]>(() => areas.map((a) => a.id));
+  const [newUserInspectionOnly, setNewUserInspectionOnly] = useState<boolean>(false);
   const [newUserPassword, setNewUserPassword] = useState('admin123');
 
   // User Role Filter State
@@ -106,6 +107,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
   const [editClass, setEditClass] = useState<string>('');
   const [editAreaId, setEditAreaId] = useState('');
   const [editAreaIds, setEditAreaIds] = useState<string[]>([]);
+  const [editInspectionOnly, setEditInspectionOnly] = useState<boolean>(false);
   const [editPassword, setEditPassword] = useState('');
 
   // Delete User Modal State
@@ -294,6 +296,12 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
       outletId: assignedOutletId,
       areaId: assignedAreaId,
       assignedAreas: assignedAreasList,
+      allowedMenuGroups:
+        newUserRole === 'area_manager'
+          ? newUserInspectionOnly
+            ? ['inspection']
+            : []
+          : undefined,
       class: resolvedCls,
       password: newUserPassword.trim() || 'admin123',
       isActive: true,
@@ -304,6 +312,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
     setOutlets(StorageService.getOutlets());
     setNewUsername('');
     setNewUserName('');
+    setNewUserInspectionOnly(false);
     setNewUserPassword('admin123');
     showToast(`Akun ${getRoleLabel(newUserRole)} (${newUser.username}) berhasil dibuat!`);
   };
@@ -324,6 +333,11 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
         : user.areaId
         ? [user.areaId]
         : areas.map((a) => a.id)
+    );
+    setEditInspectionOnly(
+      Array.isArray(user.allowedMenuGroups) &&
+        user.allowedMenuGroups.length === 1 &&
+        user.allowedMenuGroups[0] === 'inspection'
     );
     setEditPassword(user.password || '');
   };
@@ -359,6 +373,12 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
       outletId: assignedOutletId,
       areaId: assignedAreaId,
       assignedAreas: assignedAreasList,
+      allowedMenuGroups:
+        editRole === 'area_manager'
+          ? editInspectionOnly
+            ? ['inspection']
+            : []
+          : undefined,
       class: cleanClass,
       password: editPassword.trim() ? editPassword.trim() : editingUser.password,
     };
@@ -433,7 +453,12 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
           ? u.assignedAreas
           : (u.areaId ? [u.areaId] : []);
         const areaNames = uAreas.map((id) => allKnownAreas.find((a) => a.id === id)?.name || id);
-        scopeText = areaNames.length > 0 ? areaNames.join(' + ') : 'Seluruh Area';
+        const isInspectionOnly =
+          Array.isArray(u.allowedMenuGroups) &&
+          u.allowedMenuGroups.length === 1 &&
+          u.allowedMenuGroups[0] === 'inspection';
+        const baseScope = areaNames.length > 0 ? areaNames.join(' + ') : 'Seluruh Area';
+        scopeText = isInspectionOnly ? `${baseScope} (Khusus Card Inspection)` : baseScope;
         areaText = areaNames.length > 0 ? areaNames.join(', ') : 'Seluruh Area';
       } else if (u.role === 'manager' || u.role === 'cleaner') {
         scopeText = assignedOutlet?.name || u.outletId || '-';
@@ -786,7 +811,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
 
             {/* Scope selection depends on Role */}
             {newUserRole === 'area_manager' && (
-              <div>
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[10px] font-bold text-blue-700 uppercase">
                     AREA WILAYAH PENUGASAN (PILIH BANYAK)
@@ -794,7 +819,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                   <div className="flex items-center space-x-1.5 text-[10px] font-bold">
                     <button
                       type="button"
-                      onClick={() => setNewUserAreaIds(areas.map((a) => a.id))}
+                      onClick={() => setNewUserAreaIds(allKnownAreas.map((a) => a.id))}
                       className="text-blue-600 hover:underline cursor-pointer"
                     >
                       Pilih Semua
@@ -810,7 +835,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                   </div>
                 </div>
                 <div className="space-y-1.5 p-2.5 rounded-xl border border-blue-200 bg-blue-50/40 max-h-40 overflow-y-auto">
-                  {areas.map((a) => {
+                  {allKnownAreas.map((a) => {
                     const isChecked = newUserAreaIds.includes(a.id);
                     return (
                       <label
@@ -839,6 +864,15 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                     ⚠️ Pilih minimal 1 wilayah penugasan
                   </p>
                 )}
+                <label className="flex items-center space-x-2 text-[11px] font-bold text-purple-900 bg-purple-50/70 border border-purple-200 p-2 rounded-xl cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newUserInspectionOnly}
+                    onChange={(e) => setNewUserInspectionOnly(e.target.checked)}
+                    className="w-4 h-4 text-purple-600 rounded border-purple-300 focus:ring-purple-500 cursor-pointer"
+                  />
+                  <span>Batasi sementara: Hanya menu Card Inspection</span>
+                </label>
               </div>
             )}
 
@@ -1094,12 +1128,19 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                       ? u.assignedAreas
                       : (u.areaId ? [u.areaId] : []);
                     const areaNames = uAreas.map((id) => allKnownAreas.find((a) => a.id === id)?.name || id);
+                    const isInspectionOnly =
+                      Array.isArray(u.allowedMenuGroups) &&
+                      u.allowedMenuGroups.length === 1 &&
+                      u.allowedMenuGroups[0] === 'inspection';
                     if (areaNames.length === 0) {
                       scopeText = 'Seluruh Area';
-                    } else if (areaNames.length === areas.length) {
-                      scopeText = `Seluruh Wilayah (${areas.length} Area)`;
+                    } else if (areaNames.length >= allKnownAreas.length) {
+                      scopeText = `Seluruh Wilayah (${allKnownAreas.length} Area)`;
                     } else {
                       scopeText = `Area (${areaNames.length}): ${areaNames.join(' + ')}`;
+                    }
+                    if (isInspectionOnly) {
+                      scopeText += ' • Khusus Card Inspection';
                     }
                   } else if (u.role === 'manager' || u.role === 'cleaner') {
                     scopeText = `Outlet: ${assignedOutlet?.name || u.outletId || '-'}${assignedAreaName ? ` (${assignedAreaName})` : ''}`;
@@ -1343,7 +1384,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
               </div>
 
               {editRole === 'area_manager' && (
-                <div>
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[10px] font-bold text-blue-700 uppercase">
                       AREA WILAYAH PENUGASAN (PILIH BANYAK)
@@ -1351,7 +1392,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                     <div className="flex items-center space-x-1.5 text-[10px] font-bold">
                       <button
                         type="button"
-                        onClick={() => setEditAreaIds(areas.map((a) => a.id))}
+                        onClick={() => setEditAreaIds(allKnownAreas.map((a) => a.id))}
                         className="text-blue-600 hover:underline cursor-pointer"
                       >
                         Pilih Semua
@@ -1367,7 +1408,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                     </div>
                   </div>
                   <div className="space-y-1.5 p-2.5 rounded-xl border border-blue-200 bg-blue-50/40 max-h-40 overflow-y-auto">
-                    {areas.map((a) => {
+                    {allKnownAreas.map((a) => {
                       const isChecked = editAreaIds.includes(a.id);
                       return (
                         <label
@@ -1396,6 +1437,15 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                       ⚠️ Pilih minimal 1 wilayah penugasan
                     </p>
                   )}
+                  <label className="flex items-center space-x-2 text-[11px] font-bold text-purple-900 bg-purple-50/70 border border-purple-200 p-2 rounded-xl cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editInspectionOnly}
+                      onChange={(e) => setEditInspectionOnly(e.target.checked)}
+                      className="w-4 h-4 text-purple-600 rounded border-purple-300 focus:ring-purple-500 cursor-pointer"
+                    />
+                    <span>Batasi sementara: Hanya menu Card Inspection</span>
+                  </label>
                 </div>
               )}
 
@@ -1534,7 +1584,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
               </p>
               <ul className="list-disc pl-5 space-y-1 text-slate-700">
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'admin').length} Master Administrator</strong> (admin)</li>
-                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'area_manager').length} Area Manager</strong> (area_bogor1 &amp; area_bogor2)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'area_manager').length} Area Manager</strong> (Bogor 1 &amp; 2, Jawa Tengah 1–3, Jawa Timur 1–4)</li>
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'manager').length} Manager Outlet</strong> (cabang wilayah Bogor 1 &amp; 2)</li>
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'cleaner').length} Cleaner Outlet</strong> (Bogor 1 &amp; 2, Jawa Tengah 1–3, Jawa Timur 1–4)</li>
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'quality_control').length} Quality Control</strong></li>

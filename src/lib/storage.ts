@@ -848,6 +848,10 @@ export const StorageService = {
             u.password = matchingInit.password;
             changed = true;
           }
+          if (matchingInit?.allowedMenuGroups && u.allowedMenuGroups === undefined) {
+            u.allowedMenuGroups = matchingInit.allowedMenuGroups;
+            changed = true;
+          }
 
           const matchingOutletInit = u.outletId
             ? INITIAL_OUTLETS.find((io) => io.id === u.outletId)

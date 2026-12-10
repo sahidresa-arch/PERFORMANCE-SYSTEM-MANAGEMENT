@@ -44,9 +44,17 @@ function getTodayDateString(): string {
   return `${year}-${month}-${day}`;
 }
 
-function getDefaultMenuForRole(role?: User['role']): string {
-  if (role === 'cleaner') return 'inspection_form';
-  if (role === 'quality_control') return 'inspection_dashboard';
+function getDefaultMenuForRole(user?: User | null): string {
+  if (user?.role === 'cleaner') return 'inspection_form';
+  if (user?.role === 'quality_control') return 'inspection_dashboard';
+  if (
+    Array.isArray(user?.allowedMenuGroups) &&
+    user.allowedMenuGroups.length > 0 &&
+    !user.allowedMenuGroups.includes('dashboard')
+  ) {
+    if (user.allowedMenuGroups.includes('inspection')) return 'inspection_dashboard';
+    if (user.allowedMenuGroups.includes('maintenance')) return 'maintenance_kursi';
+  }
   return 'dashboard';
 }
 
@@ -55,6 +63,13 @@ function isMenuAllowedForUser(user: User | null, menu: string): boolean {
   if (user.role === 'cleaner') return menu.startsWith('inspection_');
   if (user.role === 'quality_control') {
     return menu.startsWith('inspection_') || menu.startsWith('maintenance_');
+  }
+  if (Array.isArray(user.allowedMenuGroups) && user.allowedMenuGroups.length > 0) {
+    return user.allowedMenuGroups.some((grp) =>
+      grp === 'dashboard' || grp === 'lost_and_found' || grp === 'google_review'
+        ? menu === grp
+        : menu.startsWith(`${grp}_`)
+    );
   }
   return true;
 }
@@ -66,7 +81,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(false);
   const [selectedDate, setSelectedDate] = useState(() => getTodayDateString());
   const [activeMenu, setActiveMenu] = useState(() =>
-    getDefaultMenuForRole(StorageService.getCurrentUser()?.role)
+    getDefaultMenuForRole(StorageService.getCurrentUser())
   );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMapsQuotaExceeded, setIsMapsQuotaExceeded] = useState(false);
@@ -102,10 +117,10 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Guard for restricted roles (cleaner & quality_control)
+  // Guard for restricted roles (cleaner, quality_control, & group-restricted accounts)
   useEffect(() => {
     if (currentUser && !isMenuAllowedForUser(currentUser, activeMenu)) {
-      setActiveMenu(getDefaultMenuForRole(currentUser.role));
+      setActiveMenu(getDefaultMenuForRole(currentUser));
     }
   }, [currentUser, activeMenu]);
 
@@ -259,7 +274,7 @@ export default function App() {
         onLoginSuccess={(user) => {
           setCurrentUser(user);
           setSelectedDate(getTodayDateString());
-          setActiveMenu(getDefaultMenuForRole(user.role));
+          setActiveMenu(getDefaultMenuForRole(user));
           setShowSplash(true);
         }}
       />
