@@ -22,6 +22,7 @@ import { RekapOkupansi } from './components/occupancy/RekapOkupansi';
 import { MarketIntelligence } from './components/occupancy/MarketIntelligence';
 import { HistoryRekapFilm } from './components/occupancy/HistoryRekapFilm';
 import { ToiletInspection } from './components/inspection/ToiletInspection';
+import { ToiletDamageHistoryView } from './components/inspection/ToiletDamageHistoryView';
 import { ToiletAssetSlideView } from './components/inspection/ToiletAssetSlideView';
 import { BopoView } from './components/accounting/BopoView';
 import { UserOutletManagement } from './components/admin/UserOutletManagement';
@@ -479,6 +480,14 @@ export default function App() {
                 />
               )}
 
+              {activeMenu === 'inspection_damage_history' && isMenuAllowedForUser(currentUser, 'inspection_damage_history') && (
+                <ToiletDamageHistoryView
+                  currentUser={currentUser}
+                  selectedDate={selectedDate}
+                  onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
+                />
+              )}
+
               {activeMenu === 'inspection_slide' && isMenuAllowedForUser(currentUser, 'inspection_slide') && (
                 <ToiletAssetSlideView
                   currentUser={currentUser}
@@ -498,6 +507,23 @@ export default function App() {
                       // ignore
                     }
                     handleMenuChange('inspection_assets');
+                  }}
+                  onNavigateToDamageHistory={(areaId?: string, status?: 'all' | 'OPEN' | 'FIXED') => {
+                    try {
+                      if (areaId !== undefined) {
+                        sessionStorage.setItem('cinema_xxi_damage_jump_area', areaId);
+                      } else {
+                        sessionStorage.removeItem('cinema_xxi_damage_jump_area');
+                      }
+                      if (status) {
+                        sessionStorage.setItem('cinema_xxi_damage_jump_status', status);
+                      } else {
+                        sessionStorage.removeItem('cinema_xxi_damage_jump_status');
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    handleMenuChange('inspection_damage_history');
                   }}
                   onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
                 />

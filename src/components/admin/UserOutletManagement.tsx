@@ -1,6 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Area, Outlet, User } from '../../types';
 import { StorageService } from '../../lib/storage';
+import { INITIAL_USERS } from '../../lib/constants';
+import {
+  APAR_EXTRA_OUTLETS,
+  EXTRA_MAINTENANCE_AREAS,
+  compareOutletsPairedOrder,
+  resolveMigratedOutletId,
+} from '../../lib/data/aparExtraOutlets';
 import * as XLSX from 'xlsx';
 import {
   ShieldCheck,
@@ -109,13 +116,44 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
 
   const [notification, setNotification] = useState('');
 
+  const allKnownAreas = useMemo(() => {
+    const merged = [...areas];
+    EXTRA_MAINTENANCE_AREAS.forEach((ea) => {
+      if (
+        !merged.some(
+          (a) => a.id === ea.id || a.name.trim().toUpperCase() === ea.name.trim().toUpperCase()
+        )
+      ) {
+        merged.push(ea);
+      }
+    });
+    return merged;
+  }, [areas]);
+
+  const allKnownOutlets = useMemo(() => {
+    const merged = [...outlets];
+    const seenIds = new Set(outlets.map((o) => resolveMigratedOutletId(o.id)));
+    const seenNames = new Set(outlets.map((o) => (o.name || '').trim().toUpperCase()));
+    APAR_EXTRA_OUTLETS.forEach((extra) => {
+      const normId = resolveMigratedOutletId(extra.id);
+      const upper = (extra.name || '').trim().toUpperCase();
+      if (!seenIds.has(normId) && !seenNames.has(upper)) {
+        seenIds.add(normId);
+        seenNames.add(upper);
+        merged.push(extra);
+      }
+    });
+    return merged.sort(compareOutletsPairedOrder);
+  }, [outlets]);
+
   const showToast = (msg: string) => {
     setNotification(msg);
     setTimeout(() => setNotification(''), 3000);
   };
 
   const resolveUserClass = (u: User): string => {
-    const assignedOutlet = outlets.find((o) => o.id === u.outletId);
+    const normUid = resolveMigratedOutletId(u.outletId);
+    const assignedOutlet = allKnownOutlets.find((o) => resolveMigratedOutletId(o.id) === normUid);
     if (u.class && u.class.trim()) return u.class.trim().toUpperCase();
     if (assignedOutlet?.class && assignedOutlet.class.trim()) {
       return assignedOutlet.class.trim().toUpperCase();
@@ -224,8 +262,10 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
     e.preventDefault();
     if (!newUsername.trim()) return;
 
-    const targetOutlet = outlets.find((o) => o.id === newUserOutletId);
-    const targetArea = areas.find((a) => a.id === newUserAreaId);
+    const targetOutlet = allKnownOutlets.find(
+      (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(newUserOutletId)
+    );
+    const targetArea = allKnownAreas.find((a) => a.id === newUserAreaId);
 
     let assignedOutletId: string | undefined = undefined;
     let assignedAreaId: string | undefined = undefined;
@@ -293,7 +333,9 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
     e.preventDefault();
     if (!editingUser || !editUsername.trim()) return;
 
-    const targetOutlet = outlets.find((o) => o.id === editOutletId);
+    const targetOutlet = allKnownOutlets.find(
+      (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(editOutletId)
+    );
 
     let assignedOutletId: string | undefined = undefined;
     let assignedAreaId: string | undefined = undefined;
@@ -354,12 +396,12 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
     setDeletingUser(null);
   };
 
-  // Handle Reset / Sync to Standard Users (48 Users, No Duplicates)
+  // Handle Reset / Sync to Standard Users (All Standard Accounts, No Duplicates)
   const handleResetToDefaultUsers = () => {
     const cleanList = StorageService.resetUsersToDefault();
     setUsers(cleanList);
     setShowResetUsersModal(false);
-    showToast('Berhasil disinkronkan! Daftar 48 akun pengguna standar telah diperbarui tanpa duplikat.');
+    showToast(`Berhasil disinkronkan! Daftar ${cleanList.length} akun pengguna standar telah diperbarui tanpa duplikat.`);
   };
 
   // Handle Export Users to XLSX
@@ -378,8 +420,10 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
 
     // Format data for sheet
     const dataToExport = targetList.map((u, idx) => {
-      const assignedOutlet = outlets.find((o) => o.id === u.outletId);
-      const assignedArea = areas.find((a) => a.id === u.areaId);
+      const normUid = resolveMigratedOutletId(u.outletId);
+      const assignedOutlet = allKnownOutlets.find((o) => resolveMigratedOutletId(o.id) === normUid);
+      const resolvedAreaId = u.areaId || assignedOutlet?.areaId;
+      const assignedArea = allKnownAreas.find((a) => a.id === resolvedAreaId);
 
       let scopeText = 'Semua Outlet & Area (Full Admin)';
       let areaText = '-';
@@ -388,7 +432,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
         const uAreas = u.assignedAreas && u.assignedAreas.length > 0
           ? u.assignedAreas
           : (u.areaId ? [u.areaId] : []);
-        const areaNames = uAreas.map((id) => areas.find((a) => a.id === id)?.name || id);
+        const areaNames = uAreas.map((id) => allKnownAreas.find((a) => a.id === id)?.name || id);
         scopeText = areaNames.length > 0 ? areaNames.join(' + ') : 'Seluruh Area';
         areaText = areaNames.length > 0 ? areaNames.join(', ') : 'Seluruh Area';
       } else if (u.role === 'manager' || u.role === 'cleaner') {
@@ -808,14 +852,16 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                   onChange={(e) => {
                     const oid = e.target.value;
                     setNewUserOutletId(oid);
-                    const foundOutlet = outlets.find((item) => item.id === oid);
+                    const foundOutlet = (newUserRole === 'cleaner' ? allKnownOutlets : outlets).find(
+                      (item) => resolveMigratedOutletId(item.id) === resolveMigratedOutletId(oid)
+                    );
                     if (foundOutlet?.class) {
                       setNewUserClass(foundOutlet.class);
                     }
                   }}
                   className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/50 text-emerald-900 font-bold focus:border-emerald-500 focus:bg-white"
                 >
-                  {outlets.map((o) => (
+                  {(newUserRole === 'cleaner' ? allKnownOutlets : outlets).map((o) => (
                     <option key={o.id} value={o.id}>
                       {o.name} {o.class ? `(Class ${o.class})` : ''}
                     </option>
@@ -1032,7 +1078,12 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                 </tr>
               ) : (
                 filteredUsers.map((u, index) => {
-                  const assignedOutlet = outlets.find((o) => o.id === u.outletId);
+                  const normUid = resolveMigratedOutletId(u.outletId);
+                  const assignedOutlet = allKnownOutlets.find(
+                    (o) => resolveMigratedOutletId(o.id) === normUid
+                  );
+                  const resolvedAreaId = u.areaId || assignedOutlet?.areaId;
+                  const assignedAreaName = allKnownAreas.find((a) => a.id === resolvedAreaId)?.name;
                   const isResetting = resettingUserId === u.id;
                   const isEditingInlineClass = editingUserClassId === u.id;
                   const userClassVal = resolveUserClass(u);
@@ -1042,7 +1093,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                     const uAreas = u.assignedAreas && u.assignedAreas.length > 0
                       ? u.assignedAreas
                       : (u.areaId ? [u.areaId] : []);
-                    const areaNames = uAreas.map((id) => areas.find((a) => a.id === id)?.name || id);
+                    const areaNames = uAreas.map((id) => allKnownAreas.find((a) => a.id === id)?.name || id);
                     if (areaNames.length === 0) {
                       scopeText = 'Seluruh Area';
                     } else if (areaNames.length === areas.length) {
@@ -1051,7 +1102,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                       scopeText = `Area (${areaNames.length}): ${areaNames.join(' + ')}`;
                     }
                   } else if (u.role === 'manager' || u.role === 'cleaner') {
-                    scopeText = `Outlet: ${assignedOutlet?.name || u.outletId || '-'}`;
+                    scopeText = `Outlet: ${assignedOutlet?.name || u.outletId || '-'}${assignedAreaName ? ` (${assignedAreaName})` : ''}`;
                   } else if (u.role === 'quality_control') {
                     scopeText = 'Card Inspection & Maintenance (Semua Outlet)';
                   }
@@ -1358,14 +1409,16 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                     onChange={(e) => {
                       const oid = e.target.value;
                       setEditOutletId(oid);
-                      const foundOutlet = outlets.find((item) => item.id === oid);
+                      const foundOutlet = (editRole === 'cleaner' ? allKnownOutlets : outlets).find(
+                        (item) => resolveMigratedOutletId(item.id) === resolveMigratedOutletId(oid)
+                      );
                       if (foundOutlet?.class) {
                         setEditClass(foundOutlet.class);
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/50 text-emerald-900 font-bold focus:border-emerald-500 focus:bg-white"
                   >
-                    {outlets.map((o) => (
+                    {(editRole === 'cleaner' ? allKnownOutlets : outlets).map((o) => (
                       <option key={o.id} value={o.id}>
                         {o.name} {o.class ? `(Class ${o.class})` : ''}
                       </option>
@@ -1469,7 +1522,7 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
                   Sinkronkan Daftar Pengguna Standar
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Format Resmi Cinema XXI (Total 48 Akun Pengguna Unik)
+                  Format Resmi Cinema XXI (Total {INITIAL_USERS.length} Akun Pengguna Unik)
                 </p>
               </div>
             </div>
@@ -1477,13 +1530,14 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
             <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs text-purple-950 space-y-2">
               <p className="font-bold flex items-center gap-1.5 text-purple-900">
                 <CheckCircle2 className="w-4 h-4 text-purple-600 shrink-0" />
-                <span>Fitur ini akan menyelaraskan seluruh daftar user sesuai gambar:</span>
+                <span>Fitur ini akan menyelaraskan seluruh daftar user standar:</span>
               </p>
               <ul className="list-disc pl-5 space-y-1 text-slate-700">
-                <li><strong>1 Master Administrator</strong> (admin)</li>
-                <li><strong>2 Area Manager</strong> (area_bogor1 &amp; area_bogor2)</li>
-                <li><strong>23 Manager Outlet</strong> (sesuai seluruh cabang bioskop)</li>
-                <li><strong>22 Cleaner Outlet</strong> (sesuai seluruh cabang bioskop)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'admin').length} Master Administrator</strong> (admin)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'area_manager').length} Area Manager</strong> (area_bogor1 &amp; area_bogor2)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'manager').length} Manager Outlet</strong> (cabang wilayah Bogor 1 &amp; 2)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'cleaner').length} Cleaner Outlet</strong> (Bogor 1 &amp; 2, Jawa Tengah 1–3, Jawa Timur 1–4)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'quality_control').length} Quality Control</strong></li>
                 <li><strong className="text-emerald-700">Pembersihan Duplikat:</strong> Menghapus semua user ganda (*double user*), ID ganda, dan memperbaiki struktur akun.</li>
               </ul>
             </div>

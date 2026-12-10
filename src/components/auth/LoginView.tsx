@@ -99,11 +99,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             Cinema XXI
           </h1>
 
-          <div className="mt-2.5 inline-flex items-center space-x-1.5 px-3.5 py-1 rounded-full bg-amber-100/90 border border-amber-300/80 text-amber-900 text-xs font-bold tracking-wider shadow-2xs">
-            <span>&bull; AREA BOGOR 1 & DEPOK — BOGOR 2 &bull;</span>
-          </div>
-
-          <p className="text-[11px] uppercase tracking-widest font-bold text-amber-900/70 mt-1.5">
+          <p className="text-[11px] uppercase tracking-widest font-bold text-amber-900/70 mt-2">
             PERFORMANCE SYSTEM MANAGEMENT
           </p>
         </div>

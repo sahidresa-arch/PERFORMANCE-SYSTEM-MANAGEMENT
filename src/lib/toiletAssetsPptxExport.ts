@@ -1,14 +1,18 @@
 import pptxgen from 'pptxgenjs';
-import { ToiletAssetAnalyticsResult } from './toiletAssetsAnalytics';
+import {
+  ToiletAssetAnalyticsResult,
+  ToiletDamageAnalyticsResult,
+} from './toiletAssetsAnalytics';
 
 export interface ToiletAssetPPTXOptions {
   scopeTitle: string;
   generatedDateLabel: string;
   analytics: ToiletAssetAnalyticsResult;
+  damageAnalytics?: ToiletDamageAnalyticsResult;
 }
 
 export async function exportToiletAssetsToPPTX(options: ToiletAssetPPTXOptions): Promise<void> {
-  const { scopeTitle, generatedDateLabel, analytics } = options;
+  const { scopeTitle, generatedDateLabel, analytics, damageAnalytics } = options;
 
   const pptx = new pptxgen();
   pptx.layout = 'LAYOUT_WIDE'; // 13.333 x 7.5 in
@@ -110,7 +114,7 @@ export async function exportToiletAssetsToPPTX(options: ToiletAssetPPTXOptions):
       fill: { color: C_PLUM },
       line: { color: C_PLUM },
     });
-    slide.addText(`${slideNumber} / 7`, {
+    slide.addText(`${slideNumber} / 8`, {
       x: 12.02,
       y: 0.3,
       w: 0.76,
@@ -313,15 +317,16 @@ export async function exportToiletAssetsToPPTX(options: ToiletAssetPPTXOptions):
     { num: '05', title: 'Analisis Mendalam Wastafel & Kran', desc: 'Total wastafel, kran, kurva top outlet & merk', target: 5 },
     { num: '06', title: 'Closet, Urinoir & Jenis Bidet', desc: 'Jet Washer vs Eco Washer & merk teratas', target: 6 },
     { num: '07', title: 'Peringkat Outlet & Rekap Tabel', desc: 'Ranking outlet dengan jumlah fasilitas tertinggi', target: 7 },
+    { num: '08', title: 'Riwayat Kerusakan & Ketahanan Merk', desc: 'Aset sering rusak, merk terdampak & rata-rata perbaikan', target: 8 },
   ];
 
   tocItems.forEach((item, i) => {
-    const iy = 1.6 + i * 0.83;
+    const iy = 1.54 + i * 0.72;
     s1.addShape(pptx.ShapeType.roundRect, {
       x: 7.65,
       y: iy,
       w: 4.8,
-      h: 0.72,
+      h: 0.63,
       rectRadius: 0.08,
       fill: { color: C_BG },
       line: { color: C_BORDER, width: 1 },
@@ -329,42 +334,42 @@ export async function exportToiletAssetsToPPTX(options: ToiletAssetPPTXOptions):
     });
     s1.addText(item.num, {
       x: 7.8,
-      y: iy + 0.14,
-      w: 0.42,
-      h: 0.42,
+      y: iy + 0.12,
+      w: 0.4,
+      h: 0.38,
       align: 'center',
       valign: 'middle',
       fontFace: 'Calibri',
-      fontSize: 12,
+      fontSize: 11.5,
       bold: true,
       color: C_PLUM,
       fill: { color: 'F3E8FF' },
       hyperlink: { slide: item.target },
     });
     s1.addText(item.title, {
-      x: 8.35,
-      y: iy + 0.1,
-      w: 3.55,
-      h: 0.26,
+      x: 8.32,
+      y: iy + 0.08,
+      w: 3.58,
+      h: 0.24,
       fontFace: 'Calibri',
-      fontSize: 11.5,
+      fontSize: 11,
       bold: true,
       color: C_SLATE_900,
       hyperlink: { slide: item.target },
     });
     s1.addText(item.desc, {
-      x: 8.35,
-      y: iy + 0.37,
-      w: 3.55,
-      h: 0.22,
+      x: 8.32,
+      y: iy + 0.33,
+      w: 3.58,
+      h: 0.2,
       fontFace: 'Calibri',
-      fontSize: 9.5,
+      fontSize: 9,
       color: C_SLATE_500,
       hyperlink: { slide: item.target },
     });
     s1.addText('→', {
       x: 11.95,
-      y: iy + 0.18,
+      y: iy + 0.14,
       w: 0.38,
       h: 0.34,
       align: 'center',
@@ -1194,6 +1199,181 @@ export async function exportToiletAssetsToPPTX(options: ToiletAssetPPTXOptions):
     fontSize: 10,
     border: { type: 'solid', pt: 0.75, color: C_BORDER },
     rowH: 0.48,
+  });
+
+  // =========================================================
+  // SLIDE 8: RIWAYAT KERUSAKAN & KETAHANAN MERK ASET
+  // =========================================================
+  const s8 = pptx.addSlide();
+  addHeaderAndNav(
+    s8,
+    8,
+    'Riwayat Kerusakan & Ketahanan Merk Aset',
+    'Rekap item paling sering rusak, merk paling terdampak & rata-rata lama perbaikan (SLA)'
+  );
+
+  const dStats = damageAnalytics || {
+    totalCases: 0,
+    openCases: 0,
+    fixedCases: 0,
+    avgRepairDays: 0,
+    avgOpenAgeDays: 0,
+    topDamagedItems: [],
+    topDamagedBrands: [],
+    longestOpenCases: [],
+  };
+
+  const s8Kpis = [
+    { label: 'TOTAL KASUS RUSAK', val: fmt(dStats.totalCases), accent: C_PLUM },
+    { label: 'MASIH RUSAK (OPEN)', val: fmt(dStats.openCases), accent: C_ROSE },
+    { label: 'SUDAH DIPERBAIKI', val: fmt(dStats.fixedCases), accent: C_EMERALD },
+    {
+      label: 'RATA-RATA PERBAIKAN',
+      val: dStats.fixedCases > 0 ? `${dStats.avgRepairDays} Hari` : '-',
+      accent: C_AMBER,
+    },
+  ];
+  s8Kpis.forEach((k, idx) => {
+    const kx = 0.55 + idx * 3.1;
+    s8.addShape(pptx.ShapeType.roundRect, {
+      x: kx,
+      y: 1.15,
+      w: 2.93,
+      h: 1.0,
+      rectRadius: 0.08,
+      fill: { color: C_WHITE },
+      line: { color: C_BORDER, width: 1 },
+    });
+    s8.addText(k.label, {
+      x: kx + 0.16,
+      y: 1.25,
+      w: 2.6,
+      h: 0.22,
+      fontFace: 'Calibri',
+      fontSize: 9.5,
+      bold: true,
+      color: k.accent,
+    });
+    s8.addText(k.val, {
+      x: kx + 0.16,
+      y: 1.52,
+      w: 2.6,
+      h: 0.45,
+      fontFace: 'Calibri',
+      fontSize: 22,
+      bold: true,
+      color: C_SLATE_900,
+    });
+  });
+
+  // Left: Top Damaged Items bar chart
+  const topItems =
+    dStats.topDamagedItems.length > 0
+      ? dStats.topDamagedItems.slice(0, 7)
+      : [{ itemLabel: 'Belum Ada Kasus', totalCases: 0 }];
+  s8.addShape(pptx.ShapeType.roundRect, {
+    x: 0.55,
+    y: 2.34,
+    w: 5.85,
+    h: 4.52,
+    rectRadius: 0.1,
+    fill: { color: C_WHITE },
+    line: { color: C_BORDER, width: 1 },
+  });
+  s8.addText('Item / Aset Paling Sering Rusak', {
+    x: 0.78,
+    y: 2.5,
+    w: 5.4,
+    h: 0.28,
+    fontFace: 'Calibri',
+    fontSize: 12.5,
+    bold: true,
+    color: C_SLATE_900,
+  });
+  s8.addChart(
+    pptx.ChartType.bar,
+    [
+      {
+        name: 'Jumlah Kasus Rusak',
+        labels: topItems.map((i) => i.itemLabel),
+        values: topItems.map((i) => i.totalCases),
+      },
+    ],
+    {
+      x: 0.72,
+      y: 2.88,
+      w: 5.5,
+      h: 3.78,
+      barDir: 'bar',
+      chartColors: [C_ROSE],
+      showLegend: false,
+      showValue: true,
+      dataLabelFontSize: 10,
+      catAxisLabelFontSize: 10,
+      valAxisLabelFontSize: 9,
+    }
+  );
+
+  // Right: Top Damaged Brands Table
+  s8.addShape(pptx.ShapeType.roundRect, {
+    x: 6.62,
+    y: 2.34,
+    w: 6.16,
+    h: 4.52,
+    rectRadius: 0.1,
+    fill: { color: C_WHITE },
+    line: { color: C_BORDER, width: 1 },
+  });
+  s8.addText('Merk Aset dengan Kerusakan Tertinggi', {
+    x: 6.85,
+    y: 2.5,
+    w: 5.7,
+    h: 0.28,
+    fontFace: 'Calibri',
+    fontSize: 12.5,
+    bold: true,
+    color: C_SLATE_900,
+  });
+
+  const brandRowsData = dStats.topDamagedBrands.slice(0, 7);
+  const s8BrandRows: pptxgen.TableRow[] = [
+    [
+      { text: 'MERK ASET', options: { bold: true, fill: { color: C_PLUM }, color: C_WHITE } },
+      { text: 'KASUS', options: { bold: true, align: 'center', fill: { color: C_PLUM }, color: C_WHITE } },
+      { text: 'UNIT', options: { bold: true, align: 'center', fill: { color: C_PLUM }, color: C_WHITE } },
+      { text: 'RASIO', options: { bold: true, align: 'center', fill: { color: C_PLUM }, color: C_WHITE } },
+      { text: 'RATA2 SLA', options: { bold: true, align: 'center', fill: { color: C_PLUM }, color: C_WHITE } },
+    ],
+    ...(brandRowsData.length > 0
+      ? brandRowsData.map((b, idx): pptxgen.TableRow => {
+          const bg = idx % 2 === 0 ? C_WHITE : 'F8FAFC';
+          return [
+            { text: b.brand, options: { bold: true, fill: { color: bg }, color: C_SLATE_900 } },
+            { text: fmt(b.damageCount), options: { align: 'center', bold: true, fill: { color: bg }, color: C_ROSE } },
+            { text: fmt(b.installedUnits), options: { align: 'center', fill: { color: bg } } },
+            { text: b.installedUnits > 0 ? `${b.failureRatePct}%` : '-', options: { align: 'center', fill: { color: bg } } },
+            { text: b.fixedCount > 0 ? `${b.avgRepairDays} hr` : 'Open', options: { align: 'center', fill: { color: bg } } },
+          ];
+        })
+      : ([
+          [
+            {
+              text: 'Belum ada catatan kerusakan merk aset.',
+              options: { colspan: 5, align: 'center', fill: { color: C_WHITE }, color: C_SLATE_500 },
+            },
+          ],
+        ] as pptxgen.TableRow[])),
+  ];
+
+  s8.addTable(s8BrandRows, {
+    x: 6.85,
+    y: 2.9,
+    w: 5.7,
+    colW: [1.9, 0.85, 0.9, 0.95, 1.1],
+    fontFace: 'Calibri',
+    fontSize: 9.5,
+    border: { type: 'solid', pt: 0.75, color: C_BORDER },
+    rowH: 0.44,
   });
 
   const safeSlug = scopeTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Semua_Area';

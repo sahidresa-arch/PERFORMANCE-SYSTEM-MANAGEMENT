@@ -19,6 +19,7 @@ export const VAULT_BACKUP_KEYS = [
   'cinema_xxi_recent_inspections_v2',
   'cinema_xxi_toilet_inspections',
   'cinema_xxi_toilet_assets',
+  'cinema_xxi_toilet_damage_history',
   'cinema_xxi_outlets',
   'cinema_xxi_areas',
   'cinema_xxi_users_list',

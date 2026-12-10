@@ -1,26 +1,33 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { Area, Outlet, ToiletAssetRecord, User } from '../../types';
+import { Area, Outlet, ToiletAssetRecord, ToiletDamageHistoryRecord, User } from '../../types';
 import { StorageService } from '../../lib/storage';
 import {
   APAR_EXTRA_OUTLETS,
   EXTRA_MAINTENANCE_AREAS,
   compareOutletsPairedOrder,
+  formatCardInspectionOutletName,
+  resolveMigratedOutletId,
 } from '../../lib/data/aparExtraOutlets';
 import {
   computeToiletAssetAnalytics,
+  computeToiletDamageAnalytics,
   ToiletAssetAnalyticsResult,
+  ToiletDamageAnalyticsResult,
 } from '../../lib/toiletAssetsAnalytics';
 import { exportToiletAssetsToPPTX } from '../../lib/toiletAssetsPptxExport';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
   ExternalLink,
+  History,
   Home,
   Link2,
   MapPin,
@@ -29,11 +36,13 @@ import {
   Presentation,
   Sparkles,
   Table2,
+  Wrench,
 } from 'lucide-react';
 
 interface ToiletAssetSlideViewProps {
   currentUser: User | null;
   onNavigateToAssets: (areaId?: string, outletSearch?: string) => void;
+  onNavigateToDamageHistory?: (areaId?: string, status?: 'all' | 'OPEN' | 'FIXED') => void;
   onNavigateToInspectionForm: () => void;
 }
 
@@ -89,6 +98,12 @@ const SLIDES: SlideDescriptor[] = [
     title: 'Peringkat Outlet & Rekap Tabel',
     subtitle: 'Urutan outlet dengan fasilitas terlengkap & tautan langsung ke tabel aset',
   },
+  {
+    number: 8,
+    shortTitle: 'Riwayat Rusak',
+    title: 'Riwayat Kerusakan & Ketahanan Merk',
+    subtitle: 'Aset paling sering rusak, merk terdampak tertinggi & rata-rata waktu perbaikan',
+  },
 ];
 
 const isExcludedOutlet = (outlet: { id: string; name: string }) => {
@@ -105,7 +120,7 @@ const isExcludedOutlet = (outlet: { id: string; name: string }) => {
 
 const normalizeOutletBaseName = (name: string) => {
   const raw = (name || '').trim().toUpperCase();
-  if (raw === 'CAFE BTM XXI') return 'BTM XXI BOGOR';
+  if (raw === 'CAFE BTM XXI' || raw === 'DELUXE BTM XXI') return 'BTM XXI BOGOR';
   return raw.replace(/^(?:CAFE|DELUXE)\s+/i, '').trim();
 };
 
@@ -430,6 +445,7 @@ const CrispDonutChart: React.FC<{
 export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
   currentUser,
   onNavigateToAssets,
+  onNavigateToDamageHistory,
   onNavigateToInspectionForm,
 }) => {
   const prefersReducedMotion = useReducedMotion();
@@ -443,20 +459,31 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
   const [toiletAssets, setToiletAssets] = useState<ToiletAssetRecord[]>(() =>
     StorageService.getToiletAssets()
   );
+  const [damageHistory, setDamageHistory] = useState<ToiletDamageHistoryRecord[]>(() =>
+    StorageService.getToiletDamageHistory()
+  );
 
-  // Sync toilet assets & listen to live storage updates
+  // Sync toilet assets & damage history + listen to live storage updates
   useEffect(() => {
-    const reload = () => setToiletAssets(StorageService.getToiletAssets());
+    const reload = () => {
+      setToiletAssets(StorageService.getToiletAssets());
+      setDamageHistory(StorageService.getToiletDamageHistory());
+    };
     window.addEventListener('cinema-xxi-storage-update', reload);
     window.addEventListener('storage', reload);
 
     import('../../lib/supabase')
       .then((m) => {
         if (m.isWorkerRateLimited?.()) return;
-        if (StorageService.getToiletAssets().length === 0) {
-          return m.pullToiletAssetsNow?.().then((changed) => {
-            if (changed) reload();
-          });
+        const pulls: Promise<unknown>[] = [];
+        if (StorageService.getToiletAssets().length === 0 && m.pullToiletAssetsNow) {
+          pulls.push(m.pullToiletAssetsNow());
+        }
+        if (StorageService.getToiletDamageHistory().length === 0 && m.pullToiletDamageHistoryNow) {
+          pulls.push(m.pullToiletDamageHistoryNow());
+        }
+        if (pulls.length > 0) {
+          return Promise.all(pulls).then(() => reload());
         }
         return m.pullAllRemoteToLocal?.(false).then(() => reload());
       })
@@ -496,27 +523,36 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
 
   const scopedOutlets: Outlet[] = useMemo(() => {
     const baseOutlets = StorageService.getOutlets().filter((o) => !isExcludedOutlet(o));
-    let combined: Outlet[];
-    if (isManagerOrCleaner || isAreaScoped) {
-      combined = [...baseOutlets].sort(compareOutletsPairedOrder);
-    } else {
-      const merged = [...baseOutlets];
-      const existingNames = new Set<string>();
-      baseOutlets.forEach((o) => {
-        existingNames.add((o.name || '').trim().toUpperCase());
-        existingNames.add(normalizeOutletBaseName(o.name));
-      });
-      APAR_EXTRA_OUTLETS.forEach((extra) => {
-        const upper = extra.name.trim().toUpperCase();
-        if (!existingNames.has(upper) && !isExcludedOutlet(extra)) {
-          merged.push(extra);
-        }
-      });
-      combined = merged.sort(compareOutletsPairedOrder);
-    }
+    const merged = baseOutlets.map((o) => ({
+      ...o,
+      name: formatCardInspectionOutletName(o.name),
+    }));
+    const existingNames = new Set<string>();
+    const existingIds = new Set<string>();
+    baseOutlets.forEach((o) => {
+      existingIds.add(resolveMigratedOutletId(o.id));
+      existingNames.add((o.name || '').trim().toUpperCase());
+      existingNames.add(normalizeOutletBaseName(o.name));
+    });
+    APAR_EXTRA_OUTLETS.forEach((extra) => {
+      const upper = extra.name.trim().toUpperCase();
+      const normExtraId = resolveMigratedOutletId(extra.id);
+      if (
+        !existingIds.has(normExtraId) &&
+        !existingNames.has(upper) &&
+        !isExcludedOutlet(extra)
+      ) {
+        merged.push({
+          ...extra,
+          name: formatCardInspectionOutletName(extra.name),
+        });
+      }
+    });
+    const combined = merged.sort(compareOutletsPairedOrder);
 
     if (isManagerOrCleaner) {
-      return combined.filter((o) => o.id === currentUser?.outletId);
+      const targetOutletId = resolveMigratedOutletId(currentUser?.outletId);
+      return combined.filter((o) => resolveMigratedOutletId(o.id) === targetOutletId);
     }
     if (isAreaScoped) {
       if (hasAssignedAreas && currentUser?.assignedAreas) {
@@ -541,6 +577,11 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
   const analytics: ToiletAssetAnalyticsResult = useMemo(
     () => computeToiletAssetAnalytics(filteredOutlets, areas, toiletAssets),
     [filteredOutlets, areas, toiletAssets]
+  );
+
+  const damageAnalytics: ToiletDamageAnalyticsResult = useMemo(
+    () => computeToiletDamageAnalytics(filteredOutlets, areas, analytics, damageHistory),
+    [filteredOutlets, areas, analytics, damageHistory]
   );
 
   const scopeTitle = useMemo(() => {
@@ -607,6 +648,7 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
         scopeTitle,
         generatedDateLabel,
         analytics,
+        damageAnalytics,
       });
     } finally {
       setIsExportingPPTX(false);
@@ -809,6 +851,17 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
                     <span>Buka Tabel Data Aset Toilet</span>
                     <ExternalLink className="w-3 h-3" />
                   </button>
+                  {onNavigateToDamageHistory && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateToDamageHistory(selectedAreaId || undefined)}
+                      className="inline-flex items-center gap-1.5 text-purple-200 hover:text-white underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>Buka Data Riwayat Asset</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onNavigateToInspectionForm}
@@ -1603,8 +1656,7 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
       // =====================================================
       // SLIDE 7: PERINGKAT OUTLET & HYPERLINK KE TABEL ASET
       // =====================================================
-      case 7:
-      default: {
+      case 7: {
         const top10 = rankedOutlets.slice(0, 10);
         const metricOptions: Array<{ key: typeof rankingMetric; label: string }> = [
           { key: 'wastafel', label: 'Wastafel' },
@@ -1694,7 +1746,285 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
               </div>
             </div>
 
-            {renderSlideFooter('Closet & Bidet', undefined)}
+            {renderSlideFooter('Closet & Bidet', 'Riwayat Rusak')}
+          </div>
+        );
+      }
+
+      // =====================================================
+      // SLIDE 8: RIWAYAT KERUSAKAN & KETAHANAN MERK ASET
+      // =====================================================
+      case 8:
+      default: {
+        const topItems = damageAnalytics.topDamagedItems.slice(0, 7);
+        const maxItemCases = Math.max(1, ...topItems.map((it) => it.totalCases));
+        const topBrands = damageAnalytics.topDamagedBrands.slice(0, 7);
+        const oldestOpen = damageAnalytics.longestOpenCases.slice(0, 4);
+
+        const damageKpis: Array<{
+          label: string;
+          value: string;
+          sub: string;
+          accent: string;
+          targetStatus: 'all' | 'OPEN' | 'FIXED';
+          icon: React.ReactNode;
+        }> = [
+          {
+            label: 'Total Kasus Rusak',
+            value: fmt(damageAnalytics.totalCases),
+            sub: 'Seluruh temuan aset toilet',
+            accent: '#4A1D6A',
+            targetStatus: 'all',
+            icon: <History className="w-4 h-4 text-purple-700" />,
+          },
+          {
+            label: 'Masih Rusak (Open)',
+            value: fmt(damageAnalytics.openCases),
+            sub:
+              damageAnalytics.openCases > 0
+                ? `Rata-rata tertunda ${damageAnalytics.avgOpenAgeDays} hari`
+                : 'Semua temuan tertangani',
+            accent: '#E11D48',
+            targetStatus: 'OPEN',
+            icon: <AlertTriangle className="w-4 h-4 text-rose-600" />,
+          },
+          {
+            label: 'Sudah Diperbaiki',
+            value: fmt(damageAnalytics.fixedCases),
+            sub: 'Terkonfirmasi status B (Bersih)',
+            accent: '#059669',
+            targetStatus: 'FIXED',
+            icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" />,
+          },
+          {
+            label: 'Rata-rata Perbaikan',
+            value:
+              damageAnalytics.fixedCases > 0 ? `${damageAnalytics.avgRepairDays} Hari` : '-',
+            sub: 'Durasi dari Rusak sampai Bersih',
+            accent: '#D97706',
+            targetStatus: 'FIXED',
+            icon: <Wrench className="w-4 h-4 text-amber-600" />,
+          },
+        ];
+
+        return (
+          <div className="h-full flex flex-col gap-4 p-6 sm:p-7">
+            {renderSlideHeader(activeSlideMeta)}
+
+            {/* Top 4 Damage KPIs */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {damageKpis.map((k) => (
+                <button
+                  key={k.label}
+                  type="button"
+                  onClick={() =>
+                    onNavigateToDamageHistory?.(selectedAreaId || undefined, k.targetStatus)
+                  }
+                  className="group text-left p-4 rounded-xl bg-white border border-slate-200 hover:border-purple-400 transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-[11px] font-bold uppercase tracking-wide"
+                      style={{ color: k.accent }}
+                    >
+                      {k.label}
+                    </span>
+                    {k.icon}
+                  </div>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
+                    {k.value}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1 truncate">{k.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Main 2-column analytics: Top Damaged Items & Top Damaged Brands */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 items-stretch">
+              {/* Left: Top Damaged Items + Oldest Open */}
+              <div className="lg:col-span-6 p-5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Item / Aset Paling Sering Rusak
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Akumulasi laporan R (Rusak) beserta rata-rata durasi perbaikan
+                      </p>
+                    </div>
+                  </div>
+
+                  {topItems.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                      Belum ada riwayat kerusakan aset toilet pada area ini.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {topItems.map((it) => {
+                        const barW = Math.round((it.totalCases / maxItemCases) * 100);
+                        return (
+                          <div key={it.itemKey} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="font-bold text-slate-800 truncate">
+                                {it.itemLabel}
+                                {it.topBrand && (
+                                  <span className="ml-1.5 font-semibold text-slate-500">
+                                    &middot; {it.topBrand}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 tabular-nums text-[11px]">
+                                <span className="font-extrabold text-rose-700">
+                                  {fmt(it.totalCases)} kasus
+                                </span>
+                                <span className="text-slate-400">&middot;</span>
+                                <span className="text-slate-600">
+                                  {it.fixedCount > 0
+                                    ? `SLA ${it.avgRepairDays} hr`
+                                    : `${fmt(it.openCount)} open`}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="h-2.5 rounded bg-slate-100 overflow-hidden">
+                              <div
+                                className="h-full rounded bg-rose-600 transition-all duration-500"
+                                style={{ width: `${Math.max(barW, 4)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Oldest Open Cases Quick Strip */}
+                {oldestOpen.length > 0 && (
+                  <div className="pt-3 border-t border-slate-200">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                        Temuan Open Terlama
+                      </span>
+                      {onNavigateToDamageHistory && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNavigateToDamageHistory(selectedAreaId || undefined, 'OPEN')
+                          }
+                          className="text-[11px] font-bold text-purple-800 hover:text-purple-950 underline underline-offset-2 cursor-pointer"
+                        >
+                          Lihat Semua Open &rarr;
+                        </button>
+                      )}
+                    </div>
+                    <div className="divide-y divide-slate-100 text-xs">
+                      {oldestOpen.map((c) => (
+                        <div
+                          key={c.id}
+                          className="py-1.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="font-bold text-slate-800">{c.outletName}</span>
+                            <span className="text-slate-400"> &middot; </span>
+                            <span className="text-slate-700">
+                              {c.itemLabel} ({c.toiletType})
+                            </span>
+                            {c.brand && (
+                              <span className="text-slate-500"> &middot; {c.brand}</span>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-extrabold text-rose-700 tabular-nums">
+                            {c.ageDays} hr
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Top Damaged Brands Table */}
+              <div className="lg:col-span-6 p-5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Merk Aset dengan Kerusakan Tertinggi
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Perbandingan jumlah kerusakan terhadap unit terpasang (Closet, Urinoir &amp; Wastafel)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 overflow-hidden">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                          <th className="px-3 py-2 text-left">Merk</th>
+                          <th className="px-2.5 py-2 text-right">Kasus</th>
+                          <th className="px-2.5 py-2 text-right">Unit</th>
+                          <th className="px-2.5 py-2 text-right">Rasio</th>
+                          <th className="px-3 py-2 text-right">Rata2 SLA</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 tabular-nums">
+                        {topBrands.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                              Belum ada data kerusakan per merk. Merk otomatis tercatat saat item Closet, Urinoir, atau Wastafel dilaporkan Rusak (R).
+                            </td>
+                          </tr>
+                        ) : (
+                          topBrands.map((b) => (
+                            <tr key={b.brand} className="hover:bg-purple-50/40">
+                              <td className="px-3 py-2">
+                                <div className="font-bold text-slate-900">{b.brand}</div>
+                                <div className="text-[10px] text-slate-500 truncate max-w-[160px]">
+                                  {b.categories.join(', ')}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-extrabold text-rose-700">
+                                {fmt(b.damageCount)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-semibold text-slate-700">
+                                {b.installedUnits > 0 ? fmt(b.installedUnits) : '-'}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-semibold text-slate-800">
+                                {b.installedUnits > 0 ? `${b.failureRatePct}%` : '-'}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold text-slate-700">
+                                {b.fixedCount > 0 ? `${b.avgRepairDays} hr` : `${fmt(b.openCount)} open`}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500">
+                    Kelola tindak lanjut perbaikan atau ekspor Excel di sub-menu riwayat.
+                  </span>
+                  {onNavigateToDamageHistory && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateToDamageHistory(selectedAreaId || undefined)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 border border-purple-200 font-bold text-purple-900 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>Buka Data Riwayat Asset</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {renderSlideFooter('Peringkat Outlet', undefined)}
           </div>
         );
       }

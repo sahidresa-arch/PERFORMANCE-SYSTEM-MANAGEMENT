@@ -1397,9 +1397,15 @@ async function startServer() {
         if (!diagError) {
           const finalUrl = String(upstream.url || '');
           const lowerText = text.toLowerCase();
-          if (finalUrl.includes('accounts.google.com') || lowerText.includes('servicelogin') || lowerText.includes('accounts.google.com')) {
+          if (
+            upstream.status === 401 ||
+            upstream.status === 403 ||
+            finalUrl.includes('accounts.google.com') ||
+            lowerText.includes('servicelogin') ||
+            lowerText.includes('accounts.google.com')
+          ) {
             diagError =
-              'Akses Apps Script masih meminta login Google! Di script.google.com, klik Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone", lalu pilih "New version" & Deploy ulang.';
+              `Akses Apps Script ditolak (HTTP ${upstream.status}) karena masih meminta login Google! Di script.google.com, klik Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone" (Siapa saja), lalu pilih "New version" & Deploy ulang.`;
           } else if (lowerText.includes('script function not found: dopost')) {
             diagError =
               'Kode doPost belum ditemukan di Google Apps Script Anda. Pastikan Code.gs sudah di-paste, di-Save (Ctrl+S), lalu Deploy -> New deployment.';
@@ -1525,12 +1531,14 @@ async function startServer() {
           const finalUrl = String(upstream.url || '');
           const lowerText = rawText.toLowerCase();
           if (
+            upstream.status === 401 ||
+            upstream.status === 403 ||
             finalUrl.includes('accounts.google.com') ||
             lowerText.includes('servicelogin') ||
             lowerText.includes('accounts.google.com')
           ) {
             diagError =
-              'Akses Apps Script masih meminta login Google! Buka script.google.com -> Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone", lalu Deploy ulang.';
+              `Akses Apps Script ditolak (HTTP ${upstream.status}) karena belum dibuka untuk publik! Buka script.google.com -> Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone" (Siapa saja), lalu Deploy ulang.`;
           } else if (lowerText.includes('script function not found: dopost')) {
             diagError =
               'Fungsi doPost belum ditemukan di Google Apps Script. Pastikan Code.gs sudah di-paste, di-Save (Ctrl+S), lalu Deploy -> New version.';

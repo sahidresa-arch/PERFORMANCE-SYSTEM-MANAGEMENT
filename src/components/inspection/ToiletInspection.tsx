@@ -8,6 +8,7 @@ import {
   ToiletAssetSideData,
   ToiletInspectionPhoto,
   ToiletPhotoSlotKey,
+  ToiletDamageHistoryRecord,
 } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { CHECKLIST_ITEMS } from '../../lib/constants';
@@ -15,6 +16,7 @@ import {
   APAR_EXTRA_OUTLETS,
   EXTRA_MAINTENANCE_AREAS,
   compareOutletsPairedOrder,
+  formatCardInspectionOutletName,
   resolveMigratedOutletId,
 } from '../../lib/data/aparExtraOutlets';
 import { ToiletAssetModal } from './ToiletAssetModal';
@@ -140,7 +142,7 @@ const DEFAULT_CHECKLIST: ToiletChecklist = {
 
 const normalizeOutletBaseName = (name: string) => {
   const raw = (name || '').trim().toUpperCase();
-  if (raw === 'CAFE BTM XXI') return 'BTM XXI BOGOR';
+  if (raw === 'CAFE BTM XXI' || raw === 'DELUXE BTM XXI') return 'BTM XXI BOGOR';
   return raw.replace(/^(?:CAFE|DELUXE)\s+/i, '').trim();
 };
 
@@ -227,27 +229,38 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     const baseOutlets = StorageService.getOutlets().filter(
       (o) => !isExcludedFromToiletInspection(o)
     );
-    if (isManagerOrCleaner || isAreaScoped) {
-      return [...baseOutlets].sort(compareOutletsPairedOrder);
-    }
-    const merged = [...baseOutlets];
+    const merged = baseOutlets.map((o) => ({
+      ...o,
+      name: formatCardInspectionOutletName(o.name),
+    }));
     const existingNames = new Set<string>();
+    const existingIds = new Set<string>();
     baseOutlets.forEach((o) => {
+      existingIds.add(resolveMigratedOutletId(o.id));
       existingNames.add((o.name || '').trim().toUpperCase());
       existingNames.add(normalizeOutletBaseName(o.name));
     });
     APAR_EXTRA_OUTLETS.forEach((extra) => {
       const upper = extra.name.trim().toUpperCase();
-      if (!existingNames.has(upper) && !isExcludedFromToiletInspection(extra)) {
-        merged.push(extra);
+      const normExtraId = resolveMigratedOutletId(extra.id);
+      if (
+        !existingIds.has(normExtraId) &&
+        !existingNames.has(upper) &&
+        !isExcludedFromToiletInspection(extra)
+      ) {
+        merged.push({
+          ...extra,
+          name: formatCardInspectionOutletName(extra.name),
+        });
       }
     });
     return merged.sort(compareOutletsPairedOrder);
-  }, [isManagerOrCleaner, isAreaScoped]);
+  }, []);
 
   const outlets = useMemo(() => {
     if (isManagerOrCleaner) {
-      return rawOutlets.filter((o) => o.id === currentUser?.outletId);
+      const targetOutletId = resolveMigratedOutletId(currentUser?.outletId);
+      return rawOutlets.filter((o) => resolveMigratedOutletId(o.id) === targetOutletId);
     }
     if (isAreaScoped) {
       if (hasAssignedAreas && currentUser?.assignedAreas) {
@@ -312,8 +325,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   // Form State
   const defaultOutletId =
-    (currentUser?.outletId && rawOutlets.some((o) => o.id === currentUser.outletId)
-      ? currentUser.outletId
+    (currentUser?.outletId &&
+    rawOutlets.some(
+      (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(currentUser.outletId)
+    )
+      ? resolveMigratedOutletId(currentUser.outletId)
       : '') || (outlets.length > 0 ? outlets[0].id : '');
   const [formOutletId, setFormOutletId] = useState<string>(defaultOutletId);
   const [formToiletType, setFormToiletType] = useState<'Pria' | 'Wanita'>('Pria');
@@ -352,6 +368,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [toiletAssets, setToiletAssets] = useState<ToiletAssetRecord[]>(() =>
     StorageService.getToiletAssets()
   );
+  const [damageHistory, setDamageHistory] = useState<ToiletDamageHistoryRecord[]>(() =>
+    StorageService.getToiletDamageHistory()
+  );
   const [hasSyncedRemoteAssets, setHasSyncedRemoteAssets] = useState(false);
   const promptedAssetKeysRef = React.useRef<Set<string>>(new Set());
   const [assetModalState, setAssetModalState] = useState<{
@@ -367,6 +386,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   const reloadToiletAssets = useCallback(() => {
     setToiletAssets(StorageService.getToiletAssets());
+  }, []);
+
+  const reloadDamageHistory = useCallback(() => {
+    setDamageHistory(StorageService.getToiletDamageHistory());
   }, []);
 
   // Load inspections from storage
@@ -476,12 +499,70 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   // Checklist items mapping
   const [checklist, setChecklist] = useState<ToiletChecklist>(DEFAULT_CHECKLIST);
 
+  // Per-session damage brand selections & repair confirmations (for OPEN damage tickets -> B)
+  const [selectedDamagedBrands, setSelectedDamagedBrands] = useState<
+    Partial<Record<keyof ToiletChecklist, string>>
+  >({});
+  const selectedDamagedBrandsRef = React.useRef<
+    Partial<Record<keyof ToiletChecklist, string>>
+  >({});
+  const [confirmedRepairMap, setConfirmedRepairMap] = useState<
+    Partial<Record<keyof ToiletChecklist, string>>
+  >({});
+  const confirmedRepairMapRef = React.useRef<
+    Partial<Record<keyof ToiletChecklist, string>>
+  >({});
+
+  const [brandPickerModal, setBrandPickerModal] = useState<{
+    itemKey: keyof ToiletChecklist;
+    itemLabel: string;
+    previousVal: 'B' | 'K' | 'R' | '-' | '';
+    options: Array<{ brand: string; count: number }>;
+    selectedBrand: string;
+  } | null>(null);
+
+  const [repairConfirmModal, setRepairConfirmModal] = useState<{
+    queue: Array<{
+      itemKey: keyof ToiletChecklist;
+      itemLabel: string;
+      ticket: ToiletDamageHistoryRecord;
+    }>;
+    currentIndex: number;
+    repairNote: string;
+    submitAfterConfirm?: boolean;
+  } | null>(null);
+
   const selectedOutlet = useMemo(
     () =>
-      outlets.find((o) => o.id === formOutletId) ||
+      outlets.find(
+        (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(formOutletId)
+      ) ||
       outlets[0] || { id: '', name: 'Cinema XXI', areaId: '' },
     [outlets, formOutletId]
   );
+
+  const activeOpenDamageByItemKey = useMemo(() => {
+    const normOutletId = resolveMigratedOutletId(formOutletId);
+    const map = new Map<keyof ToiletChecklist, ToiletDamageHistoryRecord>();
+    damageHistory.forEach((rec) => {
+      if (
+        rec.status === 'OPEN' &&
+        resolveMigratedOutletId(rec.outletId) === normOutletId &&
+        rec.toiletType === formToiletType
+      ) {
+        const isApplicableForShow =
+          selectedDate > rec.startDate ||
+          (selectedDate === rec.startDate && formShowNumber > rec.startShow) ||
+          (selectedDate === rec.startDate && formShowNumber === rec.startShow);
+        if (!isApplicableForShow) return;
+        const existing = map.get(rec.itemKey);
+        if (!existing || (rec.updatedAt || '') >= (existing.updatedAt || '')) {
+          map.set(rec.itemKey, rec);
+        }
+      }
+    });
+    return map;
+  }, [damageHistory, formOutletId, formToiletType, selectedDate, formShowNumber]);
 
   const [isSyncingLive, setIsSyncingLive] = useState(false);
   const [isSavingInspection, setIsSavingInspection] = useState(false);
@@ -538,9 +619,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         m.mergeRemoteInspectionsForDateToLocal(selectedDate),
         m.mergeRemoteInspectionsToLocal(true),
         m.pullToiletAssetsNow(),
+        m.pullToiletDamageHistoryNow(),
       ]);
       reloadInspections();
       reloadToiletAssets();
+      reloadDamageHistory();
       refreshPendingSyncCount();
       const remCount = StorageService.getPendingInspectionSyncIds().length;
       if (remCount === 0 && (flushRes.cloudSynced || flushRes.workerSynced || pushed)) {
@@ -561,6 +644,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   useEffect(() => {
     reloadInspections();
     reloadToiletAssets();
+    reloadDamageHistory();
     refreshPendingSyncCount();
     setIsSyncingLive(true);
     const outletToHeal =
@@ -584,6 +668,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           }
           reloadInspections();
           reloadToiletAssets();
+          reloadDamageHistory();
           refreshPendingSyncCount();
         } finally {
           setIsSyncingLive(false);
@@ -606,6 +691,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           }
           await m.pullAllRemoteToLocal(false);
           reloadInspections();
+          reloadDamageHistory();
         })
         .catch(() => {});
     };
@@ -624,6 +710,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           await m.pullAllRemoteToLocal(false);
           reloadInspections();
           reloadToiletAssets();
+          reloadDamageHistory();
           refreshPendingSyncCount();
         })
         .catch(() => {});
@@ -637,6 +724,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         StorageService.invalidateInspectionsCache();
         reloadInspections(true);
         reloadToiletAssets();
+        reloadDamageHistory();
         refreshPendingSyncCount();
         return;
       }
@@ -646,6 +734,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
       if (!type || type === 'toilet-assets' || type === 'all-reset') {
         reloadToiletAssets();
+      }
+      if (!type || type === 'toilet-damage-history' || type === 'all-reset') {
+        reloadDamageHistory();
       }
       if (!type || type === 'inspection' || type === 'inspection-sync-status' || type === 'all-reset') {
         refreshPendingSyncCount();
@@ -663,7 +754,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
-  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, refreshPendingSyncCount]);
+  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, reloadDamageHistory, refreshPendingSyncCount]);
 
   // Munculkan kembali pertanyaan Data Aset Toilet secara otomatis bagi outlet/sisi toilet (Pria/Wanita)
   // yang BELUM mengisi data asset hingga hari ini (tidak akan muncul bagi yang sudah mengisi).
@@ -761,6 +852,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   // Reset checklist ketika berpindah Outlet, Tanggal, Tipe Toilet, atau Nomor Show
   useEffect(() => {
     setErrorMessage('');
+    setSelectedDamagedBrands({});
+    selectedDamagedBrandsRef.current = {};
+    setConfirmedRepairMap({});
+    confirmedRepairMapRef.current = {};
+    setBrandPickerModal(null);
+    setRepairConfirmModal(null);
     const rec = getShowRecord(formShowNumber, formOutletId, formToiletType);
     if (rec) {
       setChecklist({ ...DEFAULT_CHECKLIST, ...(rec.checklist || {}) });
@@ -805,6 +902,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setFormShowNumber(targetShow);
   };
 
+  const getChecklistItemDisplayLabel = (key: keyof ToiletChecklist): string => {
+    if (key === 'urinoir' && formToiletType === 'Wanita') return 'Dispenser FHU';
+    return CHECKLIST_ITEMS.find((ci) => ci.key === key)?.label || String(key);
+  };
+
   const handleStatusChange = (
     key: keyof ToiletChecklist,
     val: 'B' | 'K' | 'R' | ''
@@ -817,10 +919,76 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       setFormShowNumber(firstMissing);
       return;
     }
+
+    const previousVal = checklist[key] ?? '';
     setChecklist((prev) => ({
       ...prev,
       [key]: val,
     }));
+
+    if (val === 'R') {
+      if (confirmedRepairMapRef.current[key] !== undefined) {
+        const nextConf = { ...confirmedRepairMapRef.current };
+        delete nextConf[key];
+        confirmedRepairMapRef.current = nextConf;
+        setConfirmedRepairMap(nextConf);
+      }
+
+      const brandOptions = StorageService.getAssetBrandsForChecklistItem(
+        formOutletId,
+        formToiletType,
+        key
+      );
+      const openTicket = activeOpenDamageByItemKey.get(key);
+      if (brandOptions.length === 1) {
+        const nextBrands = {
+          ...selectedDamagedBrandsRef.current,
+          [key]: brandOptions[0].brand,
+        };
+        selectedDamagedBrandsRef.current = nextBrands;
+        setSelectedDamagedBrands(nextBrands);
+      } else if (
+        brandOptions.length > 1 &&
+        !selectedDamagedBrandsRef.current[key] &&
+        !openTicket?.brand
+      ) {
+        setBrandPickerModal({
+          itemKey: key,
+          itemLabel: getChecklistItemDisplayLabel(key),
+          previousVal,
+          options: brandOptions,
+          selectedBrand: brandOptions[0].brand,
+        });
+      }
+      return;
+    }
+
+    if (val === 'B') {
+      const openTicket = activeOpenDamageByItemKey.get(key);
+      if (openTicket && confirmedRepairMapRef.current[key] === undefined) {
+        setRepairConfirmModal({
+          queue: [
+            {
+              itemKey: key,
+              itemLabel: getChecklistItemDisplayLabel(key),
+              ticket: openTicket,
+            },
+          ],
+          currentIndex: 0,
+          repairNote: '',
+          submitAfterConfirm: false,
+        });
+      }
+      return;
+    }
+
+    // Jika memilih 'K' (Kurang Bersih) atau reset: tidak perlu ditanya per kesepakatan.
+    if (confirmedRepairMapRef.current[key] !== undefined) {
+      const nextConf = { ...confirmedRepairMapRef.current };
+      delete nextConf[key];
+      confirmedRepairMapRef.current = nextConf;
+      setConfirmedRepairMap(nextConf);
+    }
   };
 
   const handleFillAllClean = () => {
@@ -856,6 +1024,30 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     };
     setChecklist(allClean);
     setErrorMessage('');
+
+    const pendingQueue = CHECKLIST_ITEMS.map((ci) => {
+      const k = ci.key as keyof ToiletChecklist;
+      const ticket = activeOpenDamageByItemKey.get(k);
+      if (!ticket || confirmedRepairMapRef.current[k] !== undefined) return null;
+      return {
+        itemKey: k,
+        itemLabel: getChecklistItemDisplayLabel(k),
+        ticket,
+      };
+    }).filter(Boolean) as Array<{
+      itemKey: keyof ToiletChecklist;
+      itemLabel: string;
+      ticket: ToiletDamageHistoryRecord;
+    }>;
+
+    if (pendingQueue.length > 0) {
+      setRepairConfirmModal({
+        queue: pendingQueue,
+        currentIndex: 0,
+        repairNote: '',
+        submitAfterConfirm: false,
+      });
+    }
   };
 
   const commitInspectionSave = async (
@@ -863,6 +1055,15 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     extraNote?: string
   ) => {
     const savedRecord = StorageService.saveInspection(record, true);
+    StorageService.reconcileDamageHistoryFromInspection(savedRecord, {
+      outletName: selectedOutlet.name,
+      damagedBrands: selectedDamagedBrandsRef.current,
+      repairNotes: confirmedRepairMapRef.current,
+      confirmedFixedKeys: Object.keys(confirmedRepairMapRef.current) as Array<
+        keyof ToiletChecklist
+      >,
+    });
+    reloadDamageHistory();
     const updatedInspections = StorageService.getInspections();
     reloadInspections();
     refreshPendingSyncCount();
@@ -1220,6 +1421,36 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       return;
     }
 
+    const unconfirmedRepairs = CHECKLIST_ITEMS.map((ci) => {
+      const k = ci.key as keyof ToiletChecklist;
+      if (checklist[k] !== 'B') return null;
+      const ticket = activeOpenDamageByItemKey.get(k);
+      if (!ticket || confirmedRepairMapRef.current[k] !== undefined) return null;
+      return {
+        itemKey: k,
+        itemLabel: getChecklistItemDisplayLabel(k),
+        ticket,
+      };
+    }).filter(Boolean) as Array<{
+      itemKey: keyof ToiletChecklist;
+      itemLabel: string;
+      ticket: ToiletDamageHistoryRecord;
+    }>;
+
+    if (unconfirmedRepairs.length > 0) {
+      setRepairConfirmModal({
+        queue: unconfirmedRepairs,
+        currentIndex: 0,
+        repairNote: '',
+        submitAfterConfirm: true,
+      });
+      return;
+    }
+
+    await performInspectionSubmit();
+  };
+
+  const performInspectionSubmit = async () => {
     setErrorMessage('');
 
     const record: ToiletInspectionRecord = {
@@ -2346,6 +2577,86 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                             </option>
                           </select>
                         </div>
+
+                        {(() => {
+                          const openTicket = activeOpenDamageByItemKey.get(itemKey);
+                          const brandOptions = StorageService.getAssetBrandsForChecklistItem(
+                            formOutletId,
+                            formToiletType,
+                            itemKey
+                          );
+                          const activeBrand =
+                            selectedDamagedBrands[itemKey] || openTicket?.brand || '';
+                          const isConfirmedFixed =
+                            confirmedRepairMap[itemKey] !== undefined && currentVal === 'B';
+
+                          if (!openTicket && !(currentVal === 'R' && brandOptions.length > 0)) {
+                            return null;
+                          }
+
+                          const openDays = openTicket
+                            ? StorageService.calcDateDiffDays(openTicket.startDate, selectedDate)
+                            : 0;
+
+                          return (
+                            <div className="text-[10px] leading-tight space-y-0.5 pt-0.5">
+                              {openTicket && (
+                                <div
+                                  className={`font-bold ${
+                                    isConfirmedFixed ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {isConfirmedFixed
+                                    ? `✓ Diperbaiki (${openDays} hr)`
+                                    : `⚠ Rusak sejak ${openTicket.startDate.slice(5)} (${openDays} hr)`}
+                                </div>
+                              )}
+                              {currentVal === 'R' && activeBrand && (
+                                brandOptions.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    disabled={!currentShowUnlocked}
+                                    onClick={() =>
+                                      setBrandPickerModal({
+                                        itemKey,
+                                        itemLabel,
+                                        previousVal: currentVal,
+                                        options: brandOptions,
+                                        selectedBrand: activeBrand,
+                                      })
+                                    }
+                                    className="text-rose-800 hover:underline font-extrabold cursor-pointer"
+                                    title="Klik untuk mengganti merk yang rusak"
+                                  >
+                                    Merk: {activeBrand} (Ubah)
+                                  </button>
+                                ) : (
+                                  <div className="text-slate-600 font-bold">
+                                    Merk: {activeBrand}
+                                  </div>
+                                )
+                              )}
+                              {currentVal === 'R' && !activeBrand && brandOptions.length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={!currentShowUnlocked}
+                                  onClick={() =>
+                                    setBrandPickerModal({
+                                      itemKey,
+                                      itemLabel,
+                                      previousVal: currentVal,
+                                      options: brandOptions,
+                                      selectedBrand: brandOptions[0].brand,
+                                    })
+                                  }
+                                  className="text-rose-700 underline font-extrabold cursor-pointer"
+                                >
+                                  Pilih merk rusak
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Camera / Photo Capture Slot: wajib jika Rusak (R), opsional jika Kurang (K), atau tampil jika sudah ada foto tersimpan */}
                         {shouldShowPhotoSlot && (
@@ -3650,6 +3961,237 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           />
         </div>
       )}
+
+      {/* Modal Pilihan Merk Rusak (Jika Outlet Memiliki > 1 Merk pada Aset Terkait) */}
+      {brandPickerModal && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <span className="p-2 rounded-xl bg-rose-600 text-white">
+                  <AlertTriangle className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Yang Rusak Merk Apa?
+                  </h3>
+                  <p className="text-[11px] text-rose-800 font-semibold">
+                    {brandPickerModal.itemLabel} &middot; Toilet {formToiletType}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Data Aset untuk <strong>{selectedOutlet.name}</strong> mencatat lebih dari 1 merk pada{' '}
+                <strong>{brandPickerModal.itemLabel}</strong>. Pilih merk unit yang sedang rusak agar masuk ke laporan riwayat aset:
+              </p>
+
+              <div className="space-y-2">
+                {brandPickerModal.options.map((opt) => {
+                  const isPicked = brandPickerModal.selectedBrand === opt.brand;
+                  return (
+                    <button
+                      key={opt.brand}
+                      type="button"
+                      onClick={() =>
+                        setBrandPickerModal((prev) =>
+                          prev ? { ...prev, selectedBrand: opt.brand } : null
+                        )
+                      }
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
+                        isPicked
+                          ? 'bg-rose-50 border-rose-500 text-rose-950 ring-1 ring-rose-500'
+                          : 'bg-white border-slate-200 hover:border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      <span className="text-xs font-extrabold">{opt.brand}</span>
+                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                        {opt.count} unit terpasang
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBrandPickerModal((prev) =>
+                      prev ? { ...prev, selectedBrand: 'Tidak Diketahui' } : null
+                    )
+                  }
+                  className={`w-full px-3.5 py-2 rounded-xl border text-left text-xs font-semibold transition cursor-pointer ${
+                    brandPickerModal.selectedBrand === 'Tidak Diketahui'
+                      ? 'bg-slate-100 border-slate-500 text-slate-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Merk belum diketahui / Lainnya
+                </button>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { itemKey, previousVal } = brandPickerModal;
+                    setChecklist((prev) => ({ ...prev, [itemKey]: previousVal }));
+                    setBrandPickerModal(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { itemKey, selectedBrand } = brandPickerModal;
+                    const nextBrands = {
+                      ...selectedDamagedBrandsRef.current,
+                      [itemKey]: selectedBrand,
+                    };
+                    selectedDamagedBrandsRef.current = nextBrands;
+                    setSelectedDamagedBrands(nextBrands);
+                    setBrandPickerModal(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                >
+                  Pilih Merk &amp; Tandai Rusak (R)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Perbaikan Aset (Sebelumnya Rusak -> Sekarang Dipilih Bersih B) */}
+      {repairConfirmModal && (() => {
+        const activeEntry = repairConfirmModal.queue[repairConfirmModal.currentIndex];
+        if (!activeEntry) return null;
+        const { itemKey, itemLabel, ticket } = activeEntry;
+        const elapsedDays = StorageService.calcDateDiffDays(ticket.startDate, selectedDate);
+        const totalInQueue = repairConfirmModal.queue.length;
+
+        const advanceQueue = (confirmed: boolean) => {
+          const updatedChecklistVal: 'B' | 'R' = confirmed ? 'B' : 'R';
+          if (confirmed) {
+            const nextConf = {
+              ...confirmedRepairMapRef.current,
+              [itemKey]: repairConfirmModal.repairNote.trim(),
+            };
+            confirmedRepairMapRef.current = nextConf;
+            setConfirmedRepairMap(nextConf);
+          } else {
+            const nextConf = { ...confirmedRepairMapRef.current };
+            delete nextConf[itemKey];
+            confirmedRepairMapRef.current = nextConf;
+            setConfirmedRepairMap(nextConf);
+            setChecklist((prev) => ({ ...prev, [itemKey]: updatedChecklistVal }));
+          }
+
+          const nextIdx = repairConfirmModal.currentIndex + 1;
+          if (nextIdx < repairConfirmModal.queue.length) {
+            setRepairConfirmModal({
+              ...repairConfirmModal,
+              currentIndex: nextIdx,
+              repairNote: '',
+            });
+          } else {
+            const shouldSubmit = Boolean(repairConfirmModal.submitAfterConfirm && confirmed);
+            setRepairConfirmModal(null);
+            if (shouldSubmit) {
+              void performInspectionSubmit();
+            }
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
+            <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+              <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-2.5">
+                  <span className="p-2 rounded-xl bg-amber-500 text-white">
+                    <Wrench className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Konfirmasi Perbaikan Aset
+                    </h3>
+                    <p className="text-[11px] font-semibold text-amber-900">
+                      {itemLabel} &middot; Toilet {formToiletType}
+                      {totalInQueue > 1
+                        ? ` (${repairConfirmModal.currentIndex + 1}/${totalInQueue})`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 text-xs text-slate-700 space-y-1">
+                  <div>
+                    Item <strong className="text-rose-900">{itemLabel}</strong> sebelumnya tercatat{' '}
+                    <strong className="text-rose-700">RUSAK (R)</strong> sejak{' '}
+                    <strong className="text-slate-900 tabular-nums">{ticket.startDate}</strong>{' '}
+                    <span className="text-rose-800 font-bold tabular-nums">
+                      ({elapsedDays === 0 ? 'hari yang sama' : `${elapsedDays} hari berjalan`})
+                    </span>
+                    .
+                  </div>
+                  {ticket.brand && (
+                    <div className="text-[11px] font-bold text-slate-800">
+                      Merk Aset: {ticket.brand}
+                    </div>
+                  )}
+                  {ticket.notes && (
+                    <div className="text-[11px] italic text-slate-600">
+                      Catatan awal: &quot;{ticket.notes}&quot;
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-sm font-extrabold text-slate-900">
+                  Yakin item ini sudah diperbaiki?
+                </p>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Catatan perbaikan (opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={repairConfirmModal.repairNote}
+                    onChange={(e) =>
+                      setRepairConfirmModal((prev) =>
+                        prev ? { ...prev, repairNote: e.target.value } : null
+                      )
+                    }
+                    placeholder="Contoh: Sudah diganti kran baru oleh teknisi"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:border-emerald-600 focus:outline-hidden"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => advanceQueue(false)}
+                    className="px-4 py-2.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-extrabold cursor-pointer transition"
+                  >
+                    Tidak (Tetap R)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => advanceQueue(true)}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition shadow-xs"
+                  >
+                    Iya, Sudah Diperbaiki
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

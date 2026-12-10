@@ -5777,6 +5777,15 @@ export function compareOutletsPairedOrder(
 }
 
 /**
+ * Ubah awalan nama outlet "CAFE ..." menjadi "DELUXE ..." khusus untuk modul Card Inspection.
+ */
+export function formatCardInspectionOutletName(name?: string | null): string {
+  const clean = (name || '').trim();
+  if (!clean) return '';
+  return clean.replace(/^cafe(\s+)/i, 'DELUXE$1');
+}
+
+/**
  * Hitung tampilan Tanggal Operasi (DD/MM/YYYY) dan lama beroperasi / usia kursi.
  */
 export function formatOpeningAndSeatAge(

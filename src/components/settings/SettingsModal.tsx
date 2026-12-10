@@ -273,6 +273,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       cashierProducts: StorageService.getCashierMonthlyProductsAll(),
       sectionSales: StorageService.getDailySectionSalesAll(),
       toiletAssets: StorageService.getToiletAssets(),
+      toiletDamageHistory: StorageService.getToiletDamageHistory(),
       dailyQuotes: StorageService.getDailyQuotes(true),
       exportedAt: new Date().toISOString(),
     };
@@ -398,6 +399,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           }
         });
         importedCount += parsed.toiletAssets.length;
+      }
+      if (Array.isArray(parsed.toiletDamageHistory) && parsed.toiletDamageHistory.length > 0) {
+        const existingHist = StorageService.getToiletDamageHistory();
+        StorageService.saveToiletDamageHistoryList([...existingHist, ...parsed.toiletDamageHistory]);
+        importedCount += parsed.toiletDamageHistory.length;
       }
       if (Array.isArray(parsed.dailyQuotes)) {
         parsed.dailyQuotes.forEach((dq: any) => {

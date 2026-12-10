@@ -31,28 +31,103 @@ interface ToiletAssetModalProps {
   onSave: (data: ToiletAssetSideData) => void;
 }
 
-const COMMON_SANITARY_BRANDS = [
+const SANITARY_WARE_BRANDS = [
   'TOTO',
   'American Standard',
   'Kohler',
-  'INA',
+  'INAX',
   'Oulu',
+  'Roca',
+  'Tidal',
+  'Icepol',
+  'KIA',
+  'Wasser',
+  'Onda',
+  'Grohe',
+  'San-Ei',
+  'Germany Brilliant',
+  'Vone',
+  'Aer',
+  'Fiorentino',
+  'Soligen',
+  'Kris',
+  'Paloma',
+  'Zehn',
+  'Cotto',
+  'Sloan',
+];
+
+const FAUCET_BRANDS = [
   'Onda',
   'Wasser',
   'Grohe',
   'San-Ei',
+  'TOTO',
+  'Paloma',
+  'Aer',
+  'Germany Brilliant',
   'Fiorentino',
   'Soligen',
+  'Kris',
+  'American Standard',
+  'Kohler',
   'Vone',
-  'Aer',
+  'Roca',
   'Tidal',
   'Icepol',
-  'Roca',
-  'Kris',
-  'Germany Brilliant',
+  'INAX',
+  'Oulu',
   'KIA',
   'Zehn',
+  'Cotto',
+  'Sloan',
 ];
+
+const OTHER_BRAND_VALUE = '__OTHER__';
+
+const BRAND_ALIAS_MAP: Record<string, string> = {
+  TOTO: 'TOTO',
+  AMSTAD: 'American Standard',
+  'AMERICAN STANDARD': 'American Standard',
+  'AMERIKAN STANDARD': 'American Standard',
+  KOHLER: 'Kohler',
+  INAX: 'INAX',
+  INA: 'INAX',
+  OULU: 'Oulu',
+  ONDA: 'Onda',
+  WASSER: 'Wasser',
+  GROHE: 'Grohe',
+  'SAN-EI': 'San-Ei',
+  SANEI: 'San-Ei',
+  FIORENTINO: 'Fiorentino',
+  SOLIGEN: 'Soligen',
+  VONE: 'Vone',
+  AER: 'Aer',
+  TIDAL: 'Tidal',
+  ICEPOL: 'Icepol',
+  ROCA: 'Roca',
+  KRIS: 'Kris',
+  'GERMANY BRILLIANT': 'Germany Brilliant',
+  KIA: 'KIA',
+  ZEHN: 'Zehn',
+  PALOMA: 'Paloma',
+  COTTO: 'Cotto',
+  SLOAN: 'Sloan',
+};
+
+const KNOWN_BRAND_SET = new Set(SANITARY_WARE_BRANDS);
+
+const canonicalizeBrandValue = (raw?: string): string => {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  const upper = cleaned.toUpperCase();
+  if (BRAND_ALIAS_MAP[upper]) return BRAND_ALIAS_MAP[upper];
+  const matched = SANITARY_WARE_BRANDS.find((b) => b.toUpperCase() === upper);
+  return matched || cleaned;
+};
+
+const getBrandsForCategory = (key: CategoryKey): string[] =>
+  key === 'kran' ? FAUCET_BRANDS : SANITARY_WARE_BRANDS;
 
 const BIDET_TYPE_OPTIONS = [
   { value: 'JET WASHER', label: 'Jet Washer (Semprotan Selang)' },
@@ -86,7 +161,7 @@ const normalizeCategoryState = (cat?: ToiletAssetCategoryData): ToiletAssetCateg
     none: false,
     items: cat.items.map((it, idx) => ({
       id: it.id || `row_${idx}_${Date.now()}`,
-      brand: it.brand || '',
+      brand: canonicalizeBrandValue(it.brand),
       count: Number(it.count) || 0,
       variant: it.variant ? String(it.variant).toUpperCase() : '',
     })),
@@ -191,15 +266,32 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
   const [bidet, setBidet] = useState<ToiletAssetCategoryData>(() =>
     normalizeCategoryState(initialData?.bidet)
   );
+  const [customBrandRows, setCustomBrandRows] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (isOpen) {
-      setCloset(normalizeCategoryState(initialData?.closet));
-      setUrinoir(normalizeCategoryState(initialData?.urinoir));
-      setWastafel(normalizeCategoryState(initialData?.wastafel));
-      setKran(normalizeCategoryState(initialData?.kran));
-      setBidet(normalizeCategoryState(initialData?.bidet));
+      const nextCloset = normalizeCategoryState(initialData?.closet);
+      const nextUrinoir = normalizeCategoryState(initialData?.urinoir);
+      const nextWastafel = normalizeCategoryState(initialData?.wastafel);
+      const nextKran = normalizeCategoryState(initialData?.kran);
+      const nextBidet = normalizeCategoryState(initialData?.bidet);
+
+      setCloset(nextCloset);
+      setUrinoir(nextUrinoir);
+      setWastafel(nextWastafel);
+      setKran(nextKran);
+      setBidet(nextBidet);
+
+      const customMap: Record<string, boolean> = {};
+      [nextCloset, nextUrinoir, nextWastafel, nextKran].forEach((cat) => {
+        cat.items.forEach((it) => {
+          if (it.brand && !KNOWN_BRAND_SET.has(it.brand)) {
+            customMap[it.id] = true;
+          }
+        });
+      });
+      setCustomBrandRows(customMap);
       setErrorMsg('');
     }
   }, [isOpen, initialData, outletName, toiletType]);
@@ -286,6 +378,36 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
     });
   };
 
+  const handleSelectBrandOption = (
+    key: CategoryKey,
+    rowId: string,
+    selectedValue: string
+  ) => {
+    if (selectedValue === OTHER_BRAND_VALUE) {
+      setCustomBrandRows((prev) => ({ ...prev, [rowId]: true }));
+      setCatState(key, (prev) => ({
+        ...prev,
+        none: false,
+        items: prev.items.map((item) => {
+          if (item.id !== rowId) return item;
+          const keepExistingCustom =
+            item.brand && !KNOWN_BRAND_SET.has(item.brand) ? item.brand : '';
+          return { ...item, brand: keepExistingCustom };
+        }),
+      }));
+      setErrorMsg('');
+      return;
+    }
+
+    setCustomBrandRows((prev) => {
+      if (!prev[rowId]) return prev;
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    handleUpdateRow(key, rowId, 'brand', selectedValue);
+  };
+
   const handleUpdateRow = (
     key: CategoryKey,
     rowId: string,
@@ -349,12 +471,19 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
       if (rows.length < 2) {
         return `Pada pertanyaan ${label} ("Lebih dari 1 merk"), wajib mengisi minimal 2 merk berbeda beserta jumlahnya.`;
       }
+      const pickedBrands = new Set<string>();
       for (let i = 0; i < rows.length; i++) {
-        if (!rows[i].brand.trim()) {
-          return `Nama merk ${label} baris ke-${i + 1} masih kosong.`;
+        const cleanBrand = rows[i].brand.trim();
+        if (!cleanBrand) {
+          return `Nama merk ${label} baris ke-${i + 1} belum dipilih/diisi.`;
         }
+        const normBrand = canonicalizeBrandValue(cleanBrand).toUpperCase();
+        if (pickedBrands.has(normBrand)) {
+          return `Merk "${cleanBrand}" pada ${label} dipilih lebih dari 1 kali. Pilih merk yang berbeda atau matikan "Lebih dari 1 merk".`;
+        }
+        pickedBrands.add(normBrand);
         if (!rows[i].count || rows[i].count <= 0) {
-          return `Jumlah unit ${label} untuk merk "${rows[i].brand.trim()}" wajib lebih dari 0.`;
+          return `Jumlah unit ${label} untuk merk "${cleanBrand}" wajib lebih dari 0.`;
         }
       }
       return null;
@@ -362,10 +491,10 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
 
     const first = rows[0];
     if (!first || !first.brand.trim()) {
-      return `Mohon isi merk ${label} (atau pilih "Tidak ada (0)" jika tidak tersedia).`;
+      return `Mohon pilih merk ${label} (atau centang "Tidak ada (0)" jika tidak tersedia).`;
     }
     if (!first.count || first.count <= 0) {
-      return `Mohon isi jumlah unit ${label} minimal 1 (atau pilih "Tidak ada (0)").`;
+      return `Mohon isi jumlah unit ${label} minimal 1 (atau centang "Tidak ada (0)").`;
     }
     return null;
   };
@@ -554,12 +683,6 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
             </div>
           )}
 
-          <datalist id="toilet-sanitary-brands">
-            {COMMON_SANITARY_BRANDS.map((brand) => (
-              <option key={brand} value={brand} />
-            ))}
-          </datalist>
-
           <div className="space-y-4">
             {visibleCategories.map((catMeta) => {
               const state = getCatState(catMeta.key);
@@ -732,65 +855,112 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {visibleRows.map((row, idx) => (
-                        <div
-                          key={row.id}
-                          className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-xl border border-slate-200/90 shadow-2xs"
-                        >
-                          <div className="col-span-7 sm:col-span-7">
-                            <label className="text-[10px] font-extrabold text-slate-500 uppercase block mb-1">
-                              {state.hasMultipleBrands
-                                ? `Merk Ke-${idx + 1}`
-                                : `Merk ${catMeta.label}`}
-                            </label>
-                            <input
-                              type="text"
-                              list="toilet-sanitary-brands"
-                              value={row.brand}
-                              onChange={(e) =>
-                                handleUpdateRow(catMeta.key, row.id, 'brand', e.target.value)
-                              }
-                              placeholder="Contoh: TOTO, American Standard, INA..."
-                              className="w-full text-xs font-bold px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-purple-600 focus:ring-1 focus:ring-purple-600"
-                            />
-                          </div>
+                      {visibleRows.map((row, idx) => {
+                        const isCustomBrand = Boolean(
+                          customBrandRows[row.id] || (row.brand && !KNOWN_BRAND_SET.has(row.brand))
+                        );
+                        const selectBrandValue = isCustomBrand
+                          ? OTHER_BRAND_VALUE
+                          : KNOWN_BRAND_SET.has(row.brand)
+                          ? row.brand
+                          : '';
+                        const categoryBrandOptions = getBrandsForCategory(catMeta.key);
+                        const usedOtherRowBrands = new Set(
+                          visibleRows
+                            .filter((r) => r.id !== row.id && r.brand.trim())
+                            .map((r) => canonicalizeBrandValue(r.brand).toUpperCase())
+                        );
 
+                        return (
                           <div
-                            className={
-                              state.hasMultipleBrands && visibleRows.length > 2
-                                ? 'col-span-3 sm:col-span-4'
-                                : 'col-span-5 sm:col-span-5'
-                            }
+                            key={row.id}
+                            className="grid grid-cols-12 gap-2 items-start bg-white p-2.5 rounded-xl border border-slate-200/90 shadow-2xs"
                           >
-                            <label className="text-[10px] font-extrabold text-slate-500 uppercase block mb-1">
-                              Jumlah Unit
-                            </label>
-                            <input
-                              type="number"
-                              min={1}
-                              value={row.count > 0 ? row.count : ''}
-                              onChange={(e) =>
-                                handleUpdateRow(catMeta.key, row.id, 'count', e.target.value)
-                              }
-                              placeholder="0"
-                              className="w-full text-xs font-black px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-purple-600 focus:ring-1 focus:ring-purple-600 tabular-nums"
-                            />
-                          </div>
-
-                          {state.hasMultipleBrands && visibleRows.length > 2 && (
-                            <div className="col-span-2 sm:col-span-1 flex justify-end pt-4">
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveBrandRow(catMeta.key, row.id)}
-                                className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                title="Hapus baris ini"
+                            <div className="col-span-7 sm:col-span-7 space-y-1.5">
+                              <label className="text-[10px] font-extrabold text-slate-500 uppercase block">
+                                {state.hasMultipleBrands
+                                  ? `Merk Ke-${idx + 1}`
+                                  : `Merk ${catMeta.label}`}
+                              </label>
+                              <select
+                                value={selectBrandValue}
+                                onChange={(e) =>
+                                  handleSelectBrandOption(catMeta.key, row.id, e.target.value)
+                                }
+                                className="w-full text-xs font-bold px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-purple-600 focus:ring-1 focus:ring-purple-600 cursor-pointer"
                               >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                                <option value="">- Pilih Merk {catMeta.label} -</option>
+                                {categoryBrandOptions.map((brandOption) => {
+                                  const alreadyPicked =
+                                    state.hasMultipleBrands &&
+                                    usedOtherRowBrands.has(brandOption.toUpperCase());
+                                  return (
+                                    <option
+                                      key={brandOption}
+                                      value={brandOption}
+                                      disabled={alreadyPicked}
+                                    >
+                                      {brandOption}
+                                      {alreadyPicked ? ' (Sudah dipilih)' : ''}
+                                    </option>
+                                  );
+                                })}
+                                <option value={OTHER_BRAND_VALUE}>
+                                  Lainnya (Ketik Manual)
+                                </option>
+                              </select>
+
+                              {isCustomBrand && (
+                                <input
+                                  type="text"
+                                  value={row.brand}
+                                  onChange={(e) =>
+                                    handleUpdateRow(catMeta.key, row.id, 'brand', e.target.value)
+                                  }
+                                  placeholder={`Ketik merk ${catMeta.label} lainnya...`}
+                                  autoFocus
+                                  className="w-full text-xs font-bold px-3 py-2 rounded-lg border border-purple-300 bg-purple-50/40 text-slate-900 focus:border-purple-600 focus:bg-white focus:ring-1 focus:ring-purple-600"
+                                />
+                              )}
                             </div>
-                          )}
-                        </div>
-                      ))}
+
+                            <div
+                              className={
+                                state.hasMultipleBrands && visibleRows.length > 2
+                                  ? 'col-span-3 sm:col-span-4'
+                                  : 'col-span-5 sm:col-span-5'
+                              }
+                            >
+                              <label className="text-[10px] font-extrabold text-slate-500 uppercase block mb-1.5">
+                                Jumlah Unit
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={row.count > 0 ? row.count : ''}
+                                onChange={(e) =>
+                                  handleUpdateRow(catMeta.key, row.id, 'count', e.target.value)
+                                }
+                                placeholder="0"
+                                className="w-full text-xs font-black px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-purple-600 focus:ring-1 focus:ring-purple-600 tabular-nums"
+                              />
+                            </div>
+
+                            {state.hasMultipleBrands && visibleRows.length > 2 && (
+                              <div className="col-span-2 sm:col-span-1 flex justify-end pt-5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveBrandRow(catMeta.key, row.id)}
+                                  className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                  title="Hapus baris ini"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
 
                       {state.hasMultipleBrands && (
                         <button

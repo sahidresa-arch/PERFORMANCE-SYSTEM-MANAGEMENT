@@ -3,6 +3,7 @@ import {
   Outlet,
   ToiletAssetCategoryData,
   ToiletAssetRecord,
+  ToiletDamageHistoryRecord,
 } from '../types';
 import { StorageService } from './storage';
 import { resolveMigratedOutletId } from './data/aparExtraOutlets';
@@ -122,13 +123,26 @@ const normalizeBrandLabel = (raw?: string): string => {
     return 'American Standard';
   }
   if (upper === 'KOHLER') return 'Kohler';
-  if (upper === 'INA') return 'INA';
+  if (upper === 'INA' || upper === 'INAX') return 'INAX';
+  if (upper === 'OULU') return 'Oulu';
   if (upper === 'WASSER') return 'Wasser';
   if (upper === 'GROHE') return 'Grohe';
   if (upper === 'ONDA') return 'Onda';
   if (upper === 'SAN-EI' || upper === 'SANEI') return 'San-Ei';
-  if (upper === 'AER') return 'AER';
+  if (upper === 'AER') return 'Aer';
   if (upper === 'PALOMA') return 'Paloma';
+  if (upper === 'ROCA') return 'Roca';
+  if (upper === 'TIDAL') return 'Tidal';
+  if (upper === 'ICEPOL') return 'Icepol';
+  if (upper === 'KIA') return 'KIA';
+  if (upper === 'VONE') return 'Vone';
+  if (upper === 'FIORENTINO') return 'Fiorentino';
+  if (upper === 'SOLIGEN') return 'Soligen';
+  if (upper === 'KRIS') return 'Kris';
+  if (upper === 'GERMANY BRILLIANT') return 'Germany Brilliant';
+  if (upper === 'ZEHN') return 'Zehn';
+  if (upper === 'COTTO') return 'Cotto';
+  if (upper === 'SLOAN') return 'Sloan';
   return cleaned
     .split(/\s+/)
     .map((w) => (w.length <= 3 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
@@ -416,5 +430,248 @@ export function computeToiletAssetAnalytics(
     outletSummaries: outletSummaries.sort(
       (a, b) => b.totalUnits - a.totalUnits || a.outletName.localeCompare(b.outletName)
     ),
+  };
+}
+
+export interface DamageItemStat {
+  itemKey: string;
+  itemLabel: string;
+  totalCases: number;
+  openCount: number;
+  fixedCount: number;
+  avgRepairDays: number;
+  topBrand?: string;
+}
+
+export interface DamageBrandStat {
+  brand: string;
+  damageCount: number;
+  openCount: number;
+  fixedCount: number;
+  installedUnits: number;
+  failureRatePct: number;
+  avgRepairDays: number;
+  categories: string[];
+}
+
+export interface LongestOpenDamageItem {
+  id: string;
+  outletId: string;
+  outletName: string;
+  areaName: string;
+  toiletType: 'Pria' | 'Wanita';
+  itemLabel: string;
+  brand?: string;
+  startDate: string;
+  ageDays: number;
+}
+
+export interface ToiletDamageAnalyticsResult {
+  totalCases: number;
+  openCases: number;
+  fixedCases: number;
+  avgRepairDays: number;
+  avgOpenAgeDays: number;
+  topDamagedItems: DamageItemStat[];
+  topDamagedBrands: DamageBrandStat[];
+  longestOpenCases: LongestOpenDamageItem[];
+}
+
+function getTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function computeToiletDamageAnalytics(
+  outlets: Outlet[],
+  areas: Area[],
+  assetAnalytics: ToiletAssetAnalyticsResult,
+  damageHistory: ToiletDamageHistoryRecord[],
+  referenceDate: string = getTodayIso()
+): ToiletDamageAnalyticsResult {
+  const outletById = new Map<string, Outlet>();
+  outlets.forEach((o) => outletById.set(resolveMigratedOutletId(o.id), o));
+  const areaNameById = new Map<string, string>();
+  areas.forEach((a) => areaNameById.set(a.id, a.name));
+
+  const scoped = damageHistory.filter((rec) =>
+    outletById.has(resolveMigratedOutletId(rec.outletId))
+  );
+
+  let openCases = 0;
+  let fixedCases = 0;
+  let fixedDaysSum = 0;
+  let openAgeSum = 0;
+
+  const itemAccum = new Map<
+    string,
+    {
+      itemKey: string;
+      itemLabel: string;
+      totalCases: number;
+      openCount: number;
+      fixedCount: number;
+      fixedDaysSum: number;
+      brandCounts: Map<string, number>;
+    }
+  >();
+
+  const brandAccum = new Map<
+    string,
+    {
+      brand: string;
+      damageCount: number;
+      openCount: number;
+      fixedCount: number;
+      fixedDaysSum: number;
+      categories: Set<string>;
+    }
+  >();
+
+  const longestOpenCases: LongestOpenDamageItem[] = [];
+
+  for (const rec of scoped) {
+    const normOutletId = resolveMigratedOutletId(rec.outletId);
+    const outletObj = outletById.get(normOutletId);
+    const outletName = outletObj?.name || rec.outletName || rec.outletId;
+    const areaName =
+      (outletObj?.areaId && areaNameById.get(outletObj.areaId)) || 'Belum Masuk Area';
+
+    const isFixed = rec.status === 'FIXED';
+    const repairDays = isFixed
+      ? typeof rec.durationDays === 'number'
+        ? rec.durationDays
+        : StorageService.calcDateDiffDays(rec.startDate, rec.fixedDate || rec.startDate)
+      : 0;
+    const openAge = !isFixed
+      ? StorageService.calcDateDiffDays(rec.startDate, referenceDate)
+      : 0;
+
+    if (isFixed) {
+      fixedCases++;
+      fixedDaysSum += repairDays;
+    } else {
+      openCases++;
+      openAgeSum += openAge;
+      longestOpenCases.push({
+        id: rec.id,
+        outletId: normOutletId,
+        outletName,
+        areaName,
+        toiletType: rec.toiletType,
+        itemLabel: rec.itemLabel,
+        brand: rec.brand ? normalizeBrandLabel(rec.brand) : undefined,
+        startDate: rec.startDate,
+        ageDays: openAge,
+      });
+    }
+
+    const itemKey = String(rec.itemKey || rec.itemLabel);
+    const itemEntry = itemAccum.get(itemKey) || {
+      itemKey,
+      itemLabel: rec.itemLabel,
+      totalCases: 0,
+      openCount: 0,
+      fixedCount: 0,
+      fixedDaysSum: 0,
+      brandCounts: new Map<string, number>(),
+    };
+    itemEntry.totalCases += 1;
+    if (isFixed) {
+      itemEntry.fixedCount += 1;
+      itemEntry.fixedDaysSum += repairDays;
+    } else {
+      itemEntry.openCount += 1;
+    }
+    const normBrand = rec.brand && rec.brand.trim() ? normalizeBrandLabel(rec.brand) : '';
+    if (normBrand && normBrand !== 'Tidak Diketahui') {
+      itemEntry.brandCounts.set(normBrand, (itemEntry.brandCounts.get(normBrand) || 0) + 1);
+    }
+    itemAccum.set(itemKey, itemEntry);
+
+    if (normBrand && normBrand !== 'Tidak Diketahui') {
+      const bEntry = brandAccum.get(normBrand) || {
+        brand: normBrand,
+        damageCount: 0,
+        openCount: 0,
+        fixedCount: 0,
+        fixedDaysSum: 0,
+        categories: new Set<string>(),
+      };
+      bEntry.damageCount += 1;
+      if (isFixed) {
+        bEntry.fixedCount += 1;
+        bEntry.fixedDaysSum += repairDays;
+      } else {
+        bEntry.openCount += 1;
+      }
+      bEntry.categories.add(rec.itemLabel);
+      brandAccum.set(normBrand, bEntry);
+    }
+  }
+
+  // Installed units per brand across Closet, Urinoir, and Wastafel (the 3 checklist-linked categories)
+  const installedUnitsByBrand = new Map<string, number>();
+  [
+    ...assetAnalytics.brandsByCategory.closet,
+    ...assetAnalytics.brandsByCategory.urinoir,
+    ...assetAnalytics.brandsByCategory.wastafel,
+  ].forEach((b) => {
+    const label = normalizeBrandLabel(b.brand);
+    installedUnitsByBrand.set(label, (installedUnitsByBrand.get(label) || 0) + b.count);
+  });
+
+  const topDamagedItems: DamageItemStat[] = Array.from(itemAccum.values())
+    .map((it) => {
+      const topBrandEntry = Array.from(it.brandCounts.entries()).sort(
+        (a, b) => b[1] - a[1]
+      )[0];
+      return {
+        itemKey: it.itemKey,
+        itemLabel: it.itemLabel,
+        totalCases: it.totalCases,
+        openCount: it.openCount,
+        fixedCount: it.fixedCount,
+        avgRepairDays:
+          it.fixedCount > 0 ? Number((it.fixedDaysSum / it.fixedCount).toFixed(1)) : 0,
+        topBrand: topBrandEntry?.[0],
+      };
+    })
+    .sort((a, b) => b.totalCases - a.totalCases || b.openCount - a.openCount || a.itemLabel.localeCompare(b.itemLabel));
+
+  const topDamagedBrands: DamageBrandStat[] = Array.from(brandAccum.values())
+    .map((b) => {
+      const installedUnits = installedUnitsByBrand.get(b.brand) || 0;
+      const failureRatePct =
+        installedUnits > 0
+          ? Number(((b.damageCount / installedUnits) * 100).toFixed(1))
+          : 0;
+      return {
+        brand: b.brand,
+        damageCount: b.damageCount,
+        openCount: b.openCount,
+        fixedCount: b.fixedCount,
+        installedUnits,
+        failureRatePct,
+        avgRepairDays:
+          b.fixedCount > 0 ? Number((b.fixedDaysSum / b.fixedCount).toFixed(1)) : 0,
+        categories: Array.from(b.categories),
+      };
+    })
+    .sort((a, b) => b.damageCount - a.damageCount || b.failureRatePct - a.failureRatePct || a.brand.localeCompare(b.brand));
+
+  longestOpenCases.sort((a, b) => b.ageDays - a.ageDays || a.startDate.localeCompare(b.startDate));
+
+  return {
+    totalCases: scoped.length,
+    openCases,
+    fixedCases,
+    avgRepairDays: fixedCases > 0 ? Number((fixedDaysSum / fixedCases).toFixed(1)) : 0,
+    avgOpenAgeDays: openCases > 0 ? Number((openAgeSum / openCases).toFixed(1)) : 0,
+    topDamagedItems,
+    topDamagedBrands,
+    longestOpenCases,
   };
 }

@@ -164,6 +164,30 @@ export interface ToiletAssetRecord {
   updatedBy?: string;
 }
 
+export interface ToiletDamageHistoryRecord {
+  id: string;
+  outletId: string;
+  outletName?: string;
+  toiletType: 'Pria' | 'Wanita';
+  itemKey: keyof ToiletChecklist;
+  itemLabel: string;
+  assetCategory?: 'closet' | 'urinoir' | 'wastafel';
+  brand?: string;
+  status: 'OPEN' | 'FIXED';
+  startDate: string; // YYYY-MM-DD
+  startShow: number;
+  reportedBy: string;
+  lastDamagedDate: string; // YYYY-MM-DD
+  lastDamagedShow: number;
+  fixedDate?: string; // YYYY-MM-DD
+  fixedShow?: number;
+  fixedBy?: string;
+  durationDays?: number;
+  notes?: string;
+  repairNote?: string;
+  updatedAt: string;
+}
+
 export interface StudioOccupancyShow {
   studioName: string;
   capacity: number;

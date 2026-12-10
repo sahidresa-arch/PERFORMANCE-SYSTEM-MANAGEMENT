@@ -3786,6 +3786,7 @@ const pendingAdditionalModules = new Set<
   | 'daily_quotes'
   | 'iot_monitoring'
   | 'toilet_assets'
+  | 'toilet_damage_history'
 >();
 
 /**
@@ -3803,6 +3804,7 @@ export async function syncAdditionalModulesToSupabase(
     | 'daily_quotes'
     | 'iot_monitoring'
     | 'toilet_assets'
+    | 'toilet_damage_history'
   > = [
     'users',
     'genres',
@@ -3814,6 +3816,7 @@ export async function syncAdditionalModulesToSupabase(
     'daily_quotes',
     'iot_monitoring',
     'toilet_assets',
+    'toilet_damage_history',
   ]
 ): Promise<boolean> {
   const client = getSupabase();
@@ -3847,6 +3850,7 @@ async function executeAdditionalModulesUpsert(
     | 'daily_quotes'
     | 'iot_monitoring'
     | 'toilet_assets'
+    | 'toilet_damage_history'
   >
 ): Promise<boolean> {
   const client = getSupabase();
@@ -4011,6 +4015,18 @@ async function executeAdditionalModulesUpsert(
       });
     }
 
+    if (modules.includes('toilet_damage_history')) {
+      const damageHistory = StorageService.getToiletDamageHistory();
+      recordSyncTimestamp('__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__', nowIso, true);
+      rowsToUpsert.push({
+        id: '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: damageHistory,
+        updated_at: nowIso,
+      });
+    }
+
     if (rowsToUpsert.length > 0) {
       await client.from('cinema_sales').upsert(rowsToUpsert, { onConflict: 'id' });
     }
@@ -4050,6 +4066,16 @@ export async function pullToiletAssetsNow(): Promise<boolean> {
   forceBypassSupaMetaSkip = true;
   try {
     return await mergeRemoteAdditionalModulesToLocal(['__SYSTEM_SYNC_TOILET_ASSETS__']);
+  } finally {
+    forceBypassSupaMetaSkip = prevBypass;
+  }
+}
+
+export async function pullToiletDamageHistoryNow(): Promise<boolean> {
+  const prevBypass = forceBypassSupaMetaSkip;
+  forceBypassSupaMetaSkip = true;
+  try {
+    return await mergeRemoteAdditionalModulesToLocal(['__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__']);
   } finally {
     forceBypassSupaMetaSkip = prevBypass;
   }
@@ -4278,6 +4304,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
             '__SYSTEM_SYNC_DAILY_QUOTES__',
             '__SYSTEM_SYNC_IOT_MONITORING__',
             '__SYSTEM_SYNC_TOILET_ASSETS__',
+            '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
           ];
 
     const { data, error } = await client
@@ -4593,6 +4620,40 @@ export async function mergeRemoteAdditionalModulesToLocal(
       }
     }
 
+    const damageHistoryRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__');
+    if (damageHistoryRow && Array.isArray(damageHistoryRow.shows)) {
+      const localHistory = StorageService.getToiletDamageHistory();
+      const map = new Map<string, any>();
+      localHistory.forEach((h) => {
+        if (h && h.id) {
+          map.set(h.id, h);
+        }
+      });
+      damageHistoryRow.shows.forEach((rh: any) => {
+        if (!rh || !rh.id || !rh.outletId || !rh.itemKey) return;
+        const normOutletId = resolveMigratedOutletId(String(rh.outletId));
+        const normalizedRemote = { ...rh, outletId: normOutletId };
+        const existing = map.get(String(rh.id));
+        if (!existing) {
+          map.set(String(rh.id), normalizedRemote);
+          return;
+        }
+        const remoteTs = String(normalizedRemote.updatedAt || '');
+        const localTs = String(existing.updatedAt || '');
+        if (remoteTs >= localTs) {
+          map.set(String(rh.id), normalizedRemote);
+        }
+      });
+      const mergedHistory = Array.from(map.values());
+      const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
+      const nextRaw = JSON.stringify(mergedHistory);
+      if (curRaw !== nextRaw) {
+        localStorage.setItem('cinema_xxi_toilet_damage_history', nextRaw);
+        StorageService.broadcastChange('toilet-damage-history');
+        updated = true;
+      }
+    }
+
     return updated;
   } catch {
     return false;
@@ -4677,6 +4738,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         '__SYSTEM_SYNC_USERS__',
         '__SYSTEM_SYNC_FILM_GENRES__',
         '__SYSTEM_SYNC_TOILET_ASSETS__',
+        '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
       ].forEach((syncId) => {
         if (!serverIds.has(syncId)) return;
         const missingTs = !lastSeenSyncTimestamps[syncId];
@@ -4718,6 +4780,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       '__SYSTEM_SYNC_MAINTENANCE__',
       '__SYSTEM_SYNC_DAILY_QUOTES__',
       '__SYSTEM_SYNC_TOILET_ASSETS__',
+      '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
     ].filter((id) => changedIds.has(id));
 
     if (changedAdditional.length > 0) {
@@ -5018,6 +5081,17 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
       });
     }
 
+    const damageHistory = StorageService.getToiletDamageHistory();
+    if (damageHistory.length > 0) {
+      batchRecords.push({
+        id: '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: damageHistory,
+        updated_at: getSeedTs('__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__'),
+      });
+    }
+
     if (batchRecords.length > 0) {
       await callInternalSyncUpsert({
         table: 'cinema_sales',
@@ -5240,6 +5314,35 @@ function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
   }
 }
 
+function absorbRealtimeToiletDamageHistory(shows: any[], updatedAt?: string): void {
+  if (!Array.isArray(shows)) return;
+  if (updatedAt) {
+    recordSyncTimestamp('__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__', String(updatedAt), false);
+  }
+  const localHistory = StorageService.getToiletDamageHistory();
+  const map = new Map<string, any>();
+  localHistory.forEach((h) => {
+    if (h && h.id) {
+      map.set(h.id, h);
+    }
+  });
+  shows.forEach((rh: any) => {
+    if (!rh || !rh.id || !rh.outletId || !rh.itemKey) return;
+    const normOutletId = resolveMigratedOutletId(String(rh.outletId));
+    const normalizedRemote = { ...rh, outletId: normOutletId };
+    const existing = map.get(String(rh.id));
+    if (!existing || String(normalizedRemote.updatedAt || '') >= String(existing.updatedAt || '')) {
+      map.set(String(rh.id), normalizedRemote);
+    }
+  });
+  const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
+  const nextRaw = JSON.stringify(Array.from(map.values()));
+  if (curRaw !== nextRaw) {
+    localStorage.setItem('cinema_xxi_toilet_damage_history', nextRaw);
+    StorageService.broadcastChange('toilet-damage-history');
+  }
+}
+
 function handleRealtimeRowTrigger(
   rowId: string,
   incomingUpdatedAt?: string,
@@ -5268,6 +5371,10 @@ function handleRealtimeRowTrigger(
     absorbRealtimeToiletAssets(payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
     return;
   }
+  if (rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__' && Array.isArray(payloadRow?.shows)) {
+    absorbRealtimeToiletDamageHistory(payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
+    return;
+  }
   if (
     (rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || rowId === '__SYSTEM_SYNC_INSPECTIONS__') &&
     Array.isArray(payloadRow?.shows)
@@ -5290,7 +5397,8 @@ function handleRealtimeRowTrigger(
     rowId === '__SYSTEM_SYNC_MAINTENANCE__' ||
     rowId === '__SYSTEM_SYNC_DAILY_QUOTES__' ||
     rowId === '__SYSTEM_SYNC_IOT_MONITORING__' ||
-    rowId === '__SYSTEM_SYNC_TOILET_ASSETS__'
+    rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' ||
+    rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__'
   ) {
     scheduleDebouncedRealtimeMerge(`add_${rowId}`, () => mergeRemoteAdditionalModulesToLocal([rowId]));
     return;

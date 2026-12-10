@@ -34,12 +34,15 @@ import {
   ToiletAssetCategoryData,
   ToiletAssetSideData,
   ToiletAssetRecord,
+  ToiletChecklist,
+  ToiletDamageHistoryRecord,
 } from '../types';
 import {
   INITIAL_AREAS,
   INITIAL_OUTLETS,
   INITIAL_USERS,
   BAKING_PRODUCTS,
+  CHECKLIST_ITEMS,
 } from './constants';
 import { MIGRATED_SALES_2025 } from './data/sales2025Data';
 import { MIGRATED_SALES_2026 } from './data/sales2026Data';
@@ -76,6 +79,7 @@ const KEYS = {
   IOT_DEVICES: 'cinema_xxi_iot_devices',
   IOT_READINGS: 'cinema_xxi_iot_readings',
   TOILET_ASSETS: 'cinema_xxi_toilet_assets',
+  TOILET_DAMAGE_HISTORY: 'cinema_xxi_toilet_damage_history',
 };
 
 const RECENT_INSPECTIONS_KEY = 'cinema_xxi_recent_inspections_v2';
@@ -5703,6 +5707,324 @@ export const StorageService = {
       .catch(() => {});
 
     return all;
+  },
+
+  calcDateDiffDays(startDate: string, endDate: string): number {
+    const parseUtc = (s: string): number | null => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '').trim());
+      if (!m) return null;
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+    const startMs = parseUtc(startDate);
+    const endMs = parseUtc(endDate);
+    if (startMs === null || endMs === null) return 0;
+    return Math.max(0, Math.round((endMs - startMs) / 86400000));
+  },
+
+  getToiletDamageHistory(): ToiletDamageHistoryRecord[] {
+    const raw = localStorage.getItem(KEYS.TOILET_DAMAGE_HISTORY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const map = new Map<string, ToiletDamageHistoryRecord>();
+      parsed.forEach((rec: any) => {
+        if (!rec || !rec.id || !rec.outletId || !rec.itemKey) return;
+        const normOutletId = resolveMigratedOutletId(String(rec.outletId));
+        const normalized: ToiletDamageHistoryRecord = {
+          ...rec,
+          outletId: normOutletId,
+          status: rec.status === 'FIXED' ? 'FIXED' : 'OPEN',
+          toiletType: rec.toiletType === 'Wanita' ? 'Wanita' : 'Pria',
+          startShow: Number(rec.startShow) || 1,
+          lastDamagedShow: Number(rec.lastDamagedShow) || Number(rec.startShow) || 1,
+          updatedAt: String(rec.updatedAt || rec.fixedDate || rec.lastDamagedDate || rec.startDate || ''),
+        };
+        const existing = map.get(normalized.id);
+        if (!existing || normalized.updatedAt >= existing.updatedAt) {
+          map.set(normalized.id, normalized);
+        }
+      });
+      return Array.from(map.values()).sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+        const cmpDate = (b.startDate || '').localeCompare(a.startDate || '');
+        if (cmpDate !== 0) return cmpDate;
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
+    } catch {
+      return [];
+    }
+  },
+
+  saveToiletDamageHistoryList(
+    records: ToiletDamageHistoryRecord[],
+    skipSync = false
+  ): ToiletDamageHistoryRecord[] {
+    const map = new Map<string, ToiletDamageHistoryRecord>();
+    records.forEach((rec) => {
+      if (!rec || !rec.id || !rec.outletId) return;
+      const normOutletId = resolveMigratedOutletId(rec.outletId);
+      const normalized: ToiletDamageHistoryRecord = {
+        ...rec,
+        outletId: normOutletId,
+      };
+      const existing = map.get(normalized.id);
+      if (!existing || (normalized.updatedAt || '') >= (existing.updatedAt || '')) {
+        map.set(normalized.id, normalized);
+      }
+    });
+    const list = Array.from(map.values()).sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+      const cmpDate = (b.startDate || '').localeCompare(a.startDate || '');
+      if (cmpDate !== 0) return cmpDate;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+    localStorage.setItem(KEYS.TOILET_DAMAGE_HISTORY, JSON.stringify(list));
+    this.broadcastChange('toilet-damage-history');
+
+    if (!skipSync) {
+      import('./supabase')
+        .then((m) => {
+          if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+            void (m as any).syncAdditionalModulesToSupabase(['toilet_damage_history']);
+          }
+        })
+        .catch(() => {});
+    }
+    return list;
+  },
+
+  getOpenDamageMap(
+    outletId: string,
+    toiletType: 'Pria' | 'Wanita'
+  ): Map<keyof ToiletChecklist, ToiletDamageHistoryRecord> {
+    const normOutletId = resolveMigratedOutletId(outletId);
+    const map = new Map<keyof ToiletChecklist, ToiletDamageHistoryRecord>();
+    this.getToiletDamageHistory().forEach((rec) => {
+      if (
+        rec.status === 'OPEN' &&
+        resolveMigratedOutletId(rec.outletId) === normOutletId &&
+        rec.toiletType === toiletType
+      ) {
+        const existing = map.get(rec.itemKey);
+        if (!existing || (rec.updatedAt || '') >= (existing.updatedAt || '')) {
+          map.set(rec.itemKey, rec);
+        }
+      }
+    });
+    return map;
+  },
+
+  getAssetCategoryForChecklistItem(
+    itemKey: keyof ToiletChecklist,
+    toiletType: 'Pria' | 'Wanita'
+  ): 'closet' | 'urinoir' | 'wastafel' | undefined {
+    if (itemKey === 'closet') return 'closet';
+    if (itemKey === 'urinoir' && toiletType === 'Pria') return 'urinoir';
+    if (itemKey === 'wastafel') return 'wastafel';
+    return undefined;
+  },
+
+  getAssetBrandsForChecklistItem(
+    outletId: string,
+    toiletType: 'Pria' | 'Wanita',
+    itemKey: keyof ToiletChecklist
+  ): Array<{ brand: string; count: number }> {
+    const category = this.getAssetCategoryForChecklistItem(itemKey, toiletType);
+    if (!category) return [];
+    const assetRec = this.getToiletAssetByOutlet(outletId);
+    const side = toiletType === 'Pria' ? assetRec?.pria : assetRec?.wanita;
+    const catData = side?.[category];
+    if (!catData || catData.none || !Array.isArray(catData.items)) return [];
+
+    const byBrand = new Map<string, number>();
+    catData.items.forEach((it) => {
+      const cleanBrand = String(it?.brand || '').trim();
+      const qty = Number(it?.count) || 0;
+      if (!cleanBrand || qty <= 0) return;
+      byBrand.set(cleanBrand, (byBrand.get(cleanBrand) || 0) + qty);
+    });
+    return Array.from(byBrand.entries()).map(([brand, count]) => ({ brand, count }));
+  },
+
+  reconcileDamageHistoryFromInspection(
+    record: ToiletInspectionRecord,
+    options?: {
+      outletName?: string;
+      damagedBrands?: Partial<Record<keyof ToiletChecklist, string>>;
+      repairNotes?: Partial<Record<keyof ToiletChecklist, string>>;
+      confirmedFixedKeys?: Array<keyof ToiletChecklist>;
+    }
+  ): ToiletDamageHistoryRecord[] {
+    const normOutletId = resolveMigratedOutletId(record.outletId);
+    const list = this.getToiletDamageHistory();
+    const nowIso = new Date().toISOString();
+    const confirmedSet = new Set<keyof ToiletChecklist>(options?.confirmedFixedKeys || []);
+    let changed = false;
+
+    const findOpenIdx = (itemKey: keyof ToiletChecklist) =>
+      list.findIndex(
+        (r) =>
+          r.status === 'OPEN' &&
+          resolveMigratedOutletId(r.outletId) === normOutletId &&
+          r.toiletType === record.type &&
+          r.itemKey === itemKey
+      );
+
+    for (const ci of CHECKLIST_ITEMS) {
+      const itemKey = ci.key as keyof ToiletChecklist;
+      const val = record.checklist?.[itemKey];
+      const itemLabel =
+        itemKey === 'urinoir' && record.type === 'Wanita' ? 'Dispenser FHU' : ci.label;
+      const assetCategory = this.getAssetCategoryForChecklistItem(itemKey, record.type);
+      const openIdx = findOpenIdx(itemKey);
+
+      if (val === 'R') {
+        const brandOptions = this.getAssetBrandsForChecklistItem(
+          normOutletId,
+          record.type,
+          itemKey
+        );
+        const autoSingleBrand = brandOptions.length === 1 ? brandOptions[0].brand : undefined;
+        const pickedBrand = options?.damagedBrands?.[itemKey]?.trim();
+
+        if (openIdx >= 0) {
+          const cur = list[openIdx];
+          const nextBrand = pickedBrand || cur.brand || autoSingleBrand;
+          const isOlderStart =
+            record.date < cur.startDate ||
+            (record.date === cur.startDate && Number(record.showNumber) < cur.startShow);
+          const isNewerDamaged =
+            record.date > cur.lastDamagedDate ||
+            (record.date === cur.lastDamagedDate && Number(record.showNumber) >= cur.lastDamagedShow);
+
+          list[openIdx] = {
+            ...cur,
+            outletName: options?.outletName || cur.outletName,
+            itemLabel,
+            assetCategory: assetCategory || cur.assetCategory,
+            brand: nextBrand,
+            startDate: isOlderStart ? record.date : cur.startDate,
+            startShow: isOlderStart ? Number(record.showNumber) : cur.startShow,
+            reportedBy: isOlderStart ? record.inspectorName || cur.reportedBy : cur.reportedBy,
+            lastDamagedDate: isNewerDamaged ? record.date : cur.lastDamagedDate,
+            lastDamagedShow: isNewerDamaged ? Number(record.showNumber) : cur.lastDamagedShow,
+            notes: cur.notes || record.notes || undefined,
+            updatedAt: nowIso,
+          };
+          changed = true;
+        } else {
+          // Avoid reopening if inspecting an older date already inside a resolved damage period
+          const insideResolvedWindow = list.some(
+            (r) =>
+              r.status === 'FIXED' &&
+              resolveMigratedOutletId(r.outletId) === normOutletId &&
+              r.toiletType === record.type &&
+              r.itemKey === itemKey &&
+              record.date >= r.startDate &&
+              r.fixedDate !== undefined &&
+              record.date <= r.fixedDate
+          );
+          if (!insideResolvedWindow) {
+            const newTicket: ToiletDamageHistoryRecord = {
+              id: `dmg_${normOutletId}_${record.type}_${String(itemKey)}_${record.date}_s${record.showNumber}_${Date.now().toString(36)}`,
+              outletId: normOutletId,
+              outletName: options?.outletName,
+              toiletType: record.type,
+              itemKey,
+              itemLabel,
+              assetCategory,
+              brand: pickedBrand || autoSingleBrand,
+              status: 'OPEN',
+              startDate: record.date,
+              startShow: Number(record.showNumber) || 1,
+              reportedBy: record.inspectorName || 'Cinema Staff',
+              lastDamagedDate: record.date,
+              lastDamagedShow: Number(record.showNumber) || 1,
+              notes: record.notes || undefined,
+              updatedAt: nowIso,
+            };
+            list.push(newTicket);
+            changed = true;
+          }
+        }
+      } else if (val === 'K') {
+        if (openIdx >= 0) {
+          const cur = list[openIdx];
+          const isNewerDamaged =
+            record.date > cur.lastDamagedDate ||
+            (record.date === cur.lastDamagedDate && Number(record.showNumber) >= cur.lastDamagedShow);
+          if (isNewerDamaged) {
+            list[openIdx] = {
+              ...cur,
+              lastDamagedDate: record.date,
+              lastDamagedShow: Number(record.showNumber) || cur.lastDamagedShow,
+              updatedAt: nowIso,
+            };
+            changed = true;
+          }
+        }
+      } else if (val === 'B') {
+        if (openIdx >= 0) {
+          const cur = list[openIdx];
+          const isSameOrLater =
+            record.date > cur.startDate ||
+            (record.date === cur.startDate && Number(record.showNumber) >= cur.startShow);
+          if (isSameOrLater && (confirmedSet.size === 0 || confirmedSet.has(itemKey))) {
+            list[openIdx] = {
+              ...cur,
+              outletName: options?.outletName || cur.outletName,
+              status: 'FIXED',
+              fixedDate: record.date,
+              fixedShow: Number(record.showNumber) || 1,
+              fixedBy: record.inspectorName || 'Cinema Staff',
+              durationDays: this.calcDateDiffDays(cur.startDate, record.date),
+              repairNote: options?.repairNotes?.[itemKey]?.trim() || cur.repairNote,
+              updatedAt: nowIso,
+            };
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (!changed) return list;
+    return this.saveToiletDamageHistoryList(list);
+  },
+
+  markDamageHistoryFixed(
+    id: string,
+    fixedBy: string,
+    fixedDate?: string,
+    repairNote?: string
+  ): ToiletDamageHistoryRecord[] {
+    const list = this.getToiletDamageHistory();
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx < 0) return list;
+    const target = list[idx];
+    const resolvedFixedDate =
+      fixedDate ||
+      (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+          d.getDate()
+        ).padStart(2, '0')}`;
+      })();
+    list[idx] = {
+      ...target,
+      status: 'FIXED',
+      fixedDate: resolvedFixedDate,
+      fixedBy: fixedBy || 'Management',
+      durationDays: this.calcDateDiffDays(target.startDate, resolvedFixedDate),
+      repairNote: repairNote?.trim() || target.repairNote,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.saveToiletDamageHistoryList(list);
+  },
+
+  deleteDamageHistoryRecord(id: string): ToiletDamageHistoryRecord[] {
+    const list = this.getToiletDamageHistory().filter((r) => r.id !== id);
+    return this.saveToiletDamageHistoryList(list);
   },
 };
 

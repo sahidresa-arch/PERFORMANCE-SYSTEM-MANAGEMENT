@@ -275,8 +275,11 @@ export const onRequest = async (context: any): Promise<Response> => {
         const lowerText = text.toLowerCase();
         const diagError =
           parsed?.error ||
-          (String(upstream.url || '').includes('accounts.google.com') || lowerText.includes('servicelogin')
-            ? 'Akses Apps Script masih meminta login Google! Ubah "Who has access" menjadi "Anyone" lalu Deploy ulang.'
+          (upstream.status === 401 ||
+          upstream.status === 403 ||
+          String(upstream.url || '').includes('accounts.google.com') ||
+          lowerText.includes('servicelogin')
+            ? `Akses Apps Script ditolak (HTTP ${upstream.status}) karena masih meminta login Google! Di script.google.com ubah "Who has access" menjadi "Anyone" (Siapa saja) lalu Deploy ulang.`
             : `Apps Script merespons HTTP ${upstream.status}, namun belum mengembalikan status OK.`);
         return new Response(JSON.stringify({ ok: false, error: diagError }), {
           status: 502,
@@ -384,12 +387,14 @@ export const onRequest = async (context: any): Promise<Response> => {
           const finalUrl = String(upstream.url || '');
           const lowerText = rawText.toLowerCase();
           if (
+            upstream.status === 401 ||
+            upstream.status === 403 ||
             finalUrl.includes('accounts.google.com') ||
             lowerText.includes('servicelogin') ||
             lowerText.includes('accounts.google.com')
           ) {
             diagError =
-              'Akses Apps Script masih meminta login Google! Buka script.google.com -> Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone", lalu Deploy ulang.';
+              `Akses Apps Script ditolak (HTTP ${upstream.status}) karena belum dibuka untuk publik! Buka script.google.com -> Deploy -> Manage deployments -> ubah "Who has access" menjadi "Anyone" (Siapa saja), lalu Deploy ulang.`;
           } else if (lowerText.includes('script function not found: dopost')) {
             diagError =
               'Fungsi doPost belum ditemukan di Google Apps Script. Pastikan Code.gs sudah di-paste, di-Save (Ctrl+S), lalu Deploy -> New version.';
