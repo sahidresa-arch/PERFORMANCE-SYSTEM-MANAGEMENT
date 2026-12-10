@@ -105,7 +105,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
   onNavigateToInspectionForm,
 }) => {
   const [damageHistory, setDamageHistory] = useState<ToiletDamageHistoryRecord[]>(() =>
-    StorageService.backfillDamageHistoryFromInspections({ skipSync: true })
+    StorageService.getToiletDamageHistory()
   );
 
   const [viewMode, setViewMode] = useState<ViewMode>('detail');
@@ -224,7 +224,9 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
     EXTRA_MAINTENANCE_AREAS.forEach((ea) => {
       if (
         !merged.some(
-          (a) => a.id === ea.id || a.name.trim().toUpperCase() === ea.name.trim().toUpperCase()
+          (a) =>
+            a.id === ea.id ||
+            String(a?.name || '').trim().toUpperCase() === ea.name.trim().toUpperCase()
         )
       ) {
         merged.push(ea);
@@ -234,17 +236,17 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
   }, []);
 
   const scopedOutlets: Outlet[] = useMemo(() => {
-    const baseOutlets = StorageService.getOutlets().filter((o) => !isExcludedOutlet(o));
+    const baseOutlets = StorageService.getOutlets().filter((o) => o && o.id && !isExcludedOutlet(o));
     const merged = baseOutlets.map((o) => ({
       ...o,
-      name: formatCardInspectionOutletName(o.name),
+      name: formatCardInspectionOutletName(String(o.name || o.id)),
     }));
     const existingNames = new Set<string>();
     const existingIds = new Set<string>();
     baseOutlets.forEach((o) => {
       existingIds.add(resolveMigratedOutletId(o.id));
-      existingNames.add((o.name || '').trim().toUpperCase());
-      existingNames.add(normalizeOutletBaseName(o.name));
+      existingNames.add(String(o.name || '').trim().toUpperCase());
+      existingNames.add(normalizeOutletBaseName(String(o.name || '')));
     });
     APAR_EXTRA_OUTLETS.forEach((extra) => {
       const upper = extra.name.trim().toUpperCase();
@@ -329,7 +331,8 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
   const availableBrands = useMemo(() => {
     const set = new Set<string>();
     scopedRecords.forEach((r) => {
-      if (r.brand && r.brand.trim()) set.add(r.brand.trim());
+      const b = typeof r.brand === 'string' ? r.brand.trim() : '';
+      if (b) set.add(b);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [scopedRecords]);
@@ -363,9 +366,10 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
     return scopedRecords.filter((rec) => {
       const normId = resolveMigratedOutletId(rec.outletId);
       const outletObj = outletById.get(normId);
-      const outletName = outletObj?.name || rec.outletName || rec.outletId;
-      const areaId = outletObj?.areaId || '';
+      const outletName = String(outletObj?.name || rec.outletName || rec.outletId || '');
+      const areaId = String(outletObj?.areaId || '');
       const areaName = (areaId && areaNameById.get(areaId)) || 'Belum Masuk Area';
+      const recStartDate = String(rec.startDate || '');
 
       if (selectedAreaId) {
         if (selectedAreaId === 'unassigned') {
@@ -379,33 +383,33 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
         return false;
       }
 
-      if (periodFilter === 'today' && rec.startDate !== activeReferenceDate) {
+      if (periodFilter === 'today' && recStartDate !== activeReferenceDate) {
         return false;
       }
-      if (periodFilter === '7d' && date7dAgo && rec.startDate < date7dAgo) {
+      if (periodFilter === '7d' && date7dAgo && recStartDate < date7dAgo) {
         return false;
       }
-      if (periodFilter === '30d' && date30dAgo && rec.startDate < date30dAgo) {
+      if (periodFilter === '30d' && date30dAgo && recStartDate < date30dAgo) {
         return false;
       }
-      if (periodFilter === 'month' && !String(rec.startDate || '').startsWith(monthPrefix)) {
+      if (periodFilter === 'month' && !recStartDate.startsWith(monthPrefix)) {
         return false;
       }
       if (periodFilter === 'custom') {
-        if (customDateFrom && rec.startDate < customDateFrom) return false;
-        if (customDateTo && rec.startDate > customDateTo) return false;
+        if (customDateFrom && recStartDate < customDateFrom) return false;
+        if (customDateTo && recStartDate > customDateTo) return false;
       }
 
       if (q) {
         const hay = [
           outletName,
           areaName,
-          rec.itemLabel,
-          rec.brand || '',
-          rec.reportedBy || '',
-          rec.fixedBy || '',
-          rec.notes || '',
-          rec.repairNote || '',
+          String(rec.itemLabel || rec.itemKey || ''),
+          typeof rec.brand === 'string' ? rec.brand : '',
+          typeof rec.reportedBy === 'string' ? rec.reportedBy : '',
+          typeof rec.fixedBy === 'string' ? rec.fixedBy : '',
+          typeof rec.notes === 'string' ? rec.notes : '',
+          typeof rec.repairNote === 'string' ? rec.repairNote : '',
         ]
           .join(' ')
           .toLowerCase();
@@ -470,10 +474,11 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
       if (rec.toiletType === 'Wanita') wanitaCount += 1;
       else priaCount += 1;
 
-      const ik = String(rec.itemKey);
+      const ik = String(rec.itemKey || '');
+      const safeLabel = String(rec.itemLabel || ik || '-');
       const itemCur = itemMap.get(ik) || {
         itemKey: ik,
-        label: rec.itemLabel,
+        label: safeLabel,
         count: 0,
         openCount: 0,
       };
@@ -481,7 +486,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
       if (rec.status === 'OPEN') itemCur.openCount += 1;
       itemMap.set(ik, itemCur);
 
-      const cleanBrand = String(rec.brand || '').trim();
+      const cleanBrand = typeof rec.brand === 'string' ? rec.brand.trim() : '';
       if (cleanBrand) {
         const bCur = brandMap.get(cleanBrand) || {
           brand: cleanBrand,
@@ -502,7 +507,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
 
       const normId = resolveMigratedOutletId(rec.outletId);
       const outletObj = outletById.get(normId);
-      const outletName = outletObj?.name || rec.outletName || rec.outletId;
+      const outletName = String(outletObj?.name || rec.outletName || rec.outletId || '');
       const areaName =
         (outletObj?.areaId && areaNameById.get(outletObj.areaId)) || 'Belum Masuk Area';
       const oCur = outletMap.get(normId) || {
@@ -518,17 +523,17 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
     });
 
     const topItems = Array.from(itemMap.values())
-      .sort((a, b) => b.count - a.count || b.openCount - a.openCount || a.label.localeCompare(b.label))
+      .sort((a, b) => b.count - a.count || b.openCount - a.openCount || String(a.label || '').localeCompare(String(b.label || '')))
       .slice(0, 5);
 
     const topBrands = Array.from(brandMap.values())
-      .sort((a, b) => b.count - a.count || b.openCount - a.openCount || a.brand.localeCompare(b.brand))
+      .sort((a, b) => b.count - a.count || b.openCount - a.openCount || String(a.brand || '').localeCompare(String(b.brand || '')))
       .slice(0, 5);
 
     const topOutlets = Array.from(outletMap.values())
       .sort(
         (a, b) =>
-          b.count - a.count || b.openCount - a.openCount || a.outletName.localeCompare(b.outletName)
+          b.count - a.count || b.openCount - a.openCount || String(a.outletName || '').localeCompare(String(b.outletName || ''))
       )
       .slice(0, 5);
 
@@ -544,52 +549,57 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
 
   const filteredRecords = useMemo(() => {
     const matched = contextScopedRecords.filter((rec) => {
+      const bStr = typeof rec.brand === 'string' ? rec.brand.trim() : '';
       if (statusFilter !== 'all' && rec.status !== statusFilter) return false;
       if (itemFilter && String(rec.itemKey) !== itemFilter) return false;
       if (brandFilter === '__no_brand__') {
-        if (rec.brand && rec.brand.trim()) return false;
-      } else if (brandFilter && (rec.brand || '').trim() !== brandFilter) {
+        if (bStr) return false;
+      } else if (brandFilter && bStr !== brandFilter) {
         return false;
       }
       return true;
     });
 
     return [...matched].sort((a, b) => {
+      const aDate = String(a.startDate || '');
+      const bDate = String(b.startDate || '');
       if (sortBy === 'oldest') {
         return (
-          (a.startDate || '').localeCompare(b.startDate || '') ||
-          (a.startShow || 1) - (b.startShow || 1)
+          aDate.localeCompare(bDate) ||
+          (Number(a.startShow) || 1) - (Number(b.startShow) || 1)
         );
       }
       if (sortBy === 'duration_desc') {
         return (
           getRecordDuration(b) - getRecordDuration(a) ||
-          (b.startDate || '').localeCompare(a.startDate || '')
+          bDate.localeCompare(aDate)
         );
       }
       if (sortBy === 'outlet_asc') {
-        const nameA =
-          outletById.get(resolveMigratedOutletId(a.outletId))?.name || a.outletName || a.outletId;
-        const nameB =
-          outletById.get(resolveMigratedOutletId(b.outletId))?.name || b.outletName || b.outletId;
-        return nameA.localeCompare(nameB) || (b.startDate || '').localeCompare(a.startDate || '');
+        const nameA = String(
+          outletById.get(resolveMigratedOutletId(a.outletId))?.name || a.outletName || a.outletId || ''
+        );
+        const nameB = String(
+          outletById.get(resolveMigratedOutletId(b.outletId))?.name || b.outletName || b.outletId || ''
+        );
+        return nameA.localeCompare(nameB) || bDate.localeCompare(aDate);
       }
       if (sortBy === 'item_asc') {
         return (
-          (a.itemLabel || '').localeCompare(b.itemLabel || '') ||
-          (b.startDate || '').localeCompare(a.startDate || '')
+          String(a.itemLabel || a.itemKey || '').localeCompare(String(b.itemLabel || b.itemKey || '')) ||
+          bDate.localeCompare(aDate)
         );
       }
       if (sortBy === 'brand_asc') {
-        const ba = (a.brand || 'zzz').toLowerCase();
-        const bb = (b.brand || 'zzz').toLowerCase();
-        return ba.localeCompare(bb) || (b.startDate || '').localeCompare(a.startDate || '');
+        const ba = (typeof a.brand === 'string' && a.brand.trim() ? a.brand.trim() : 'zzz').toLowerCase();
+        const bb = (typeof b.brand === 'string' && b.brand.trim() ? b.brand.trim() : 'zzz').toLowerCase();
+        return ba.localeCompare(bb) || bDate.localeCompare(aDate);
       }
       // newest (OPEN first or chronological latest)
       if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
-      const cmpDate = (b.startDate || '').localeCompare(a.startDate || '');
+      const cmpDate = bDate.localeCompare(aDate);
       if (cmpDate !== 0) return cmpDate;
-      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
     });
   }, [
     contextScopedRecords,
@@ -610,11 +620,14 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
     filteredRecords.forEach((rec) => {
       const normId = resolveMigratedOutletId(rec.outletId);
       const outletObj = outletById.get(normId);
-      const outletName = outletObj?.name || rec.outletName || rec.outletId;
+      const outletName = String(outletObj?.name || rec.outletName || rec.outletId || '');
       const areaName =
         (outletObj?.areaId && areaNameById.get(outletObj.areaId)) || 'Belum Masuk Area';
-      const brandClean = String(rec.brand || '').trim();
-      const key = `${normId}__${String(rec.itemKey)}__${brandClean.toLowerCase()}`;
+      const brandClean = typeof rec.brand === 'string' ? rec.brand.trim() : '';
+      const itemKeyStr = String(rec.itemKey || '');
+      const itemLabelStr = String(rec.itemLabel || itemKeyStr || '-');
+      const recStartDate = String(rec.startDate || '');
+      const key = `${normId}__${itemKeyStr}__${brandClean.toLowerCase()}`;
       const duration = getRecordDuration(rec);
 
       const cur = map.get(key) || {
@@ -622,8 +635,8 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
         outletId: normId,
         outletName,
         areaName,
-        itemKey: String(rec.itemKey),
-        itemLabel: rec.itemLabel,
+        itemKey: itemKeyStr,
+        itemLabel: itemLabelStr,
         brand: brandClean,
         totalCount: 0,
         openCount: 0,
@@ -632,7 +645,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
         wanitaCount: 0,
         avgRepairDays: null,
         maxDurationDays: 0,
-        latestDate: rec.startDate || '',
+        latestDate: recStartDate,
         fixedDaysSum: 0,
       };
 
@@ -646,7 +659,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
       if (rec.toiletType === 'Wanita') cur.wanitaCount += 1;
       else cur.priaCount += 1;
       if (duration > cur.maxDurationDays) cur.maxDurationDays = duration;
-      if ((rec.startDate || '') > cur.latestDate) cur.latestDate = rec.startDate || '';
+      if (recStartDate > cur.latestDate) cur.latestDate = recStartDate;
 
       cur.avgRepairDays = cur.fixedCount > 0 ? cur.fixedDaysSum / cur.fixedCount : null;
       map.set(key, cur);
@@ -655,7 +668,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
     const list = Array.from(map.values());
     return list.sort((a, b) => {
       if (frequencySortBy === 'open_desc') {
-        return b.openCount - a.openCount || b.totalCount - a.totalCount || a.outletName.localeCompare(b.outletName);
+        return b.openCount - a.openCount || b.totalCount - a.totalCount || String(a.outletName || '').localeCompare(String(b.outletName || ''));
       }
       if (frequencySortBy === 'avg_duration_desc') {
         return (
@@ -664,19 +677,19 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
         );
       }
       if (frequencySortBy === 'latest_desc') {
-        return b.latestDate.localeCompare(a.latestDate) || b.totalCount - a.totalCount;
+        return String(b.latestDate || '').localeCompare(String(a.latestDate || '')) || b.totalCount - a.totalCount;
       }
       if (frequencySortBy === 'outlet_asc') {
         return (
-          a.outletName.localeCompare(b.outletName) ||
+          String(a.outletName || '').localeCompare(String(b.outletName || '')) ||
           b.totalCount - a.totalCount ||
-          a.itemLabel.localeCompare(b.itemLabel)
+          String(a.itemLabel || '').localeCompare(String(b.itemLabel || ''))
         );
       }
       return (
         b.totalCount - a.totalCount ||
         b.openCount - a.openCount ||
-        b.latestDate.localeCompare(a.latestDate)
+        String(b.latestDate || '').localeCompare(String(a.latestDate || ''))
       );
     });
   }, [filteredRecords, outletById, areaNameById, getRecordDuration, frequencySortBy]);

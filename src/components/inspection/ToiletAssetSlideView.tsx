@@ -460,11 +460,13 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
     StorageService.getToiletAssets()
   );
   const [damageHistory, setDamageHistory] = useState<ToiletDamageHistoryRecord[]>(() =>
-    StorageService.backfillDamageHistoryFromInspections({ skipSync: true })
+    StorageService.getToiletDamageHistory()
   );
 
   // Sync toilet assets & damage history + listen to live storage updates
   useEffect(() => {
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+    setDamageHistory(StorageService.getToiletDamageHistory());
     const reload = (e?: any) => {
       const evType = e?.detail?.type;
       if (evType === 'inspection') {

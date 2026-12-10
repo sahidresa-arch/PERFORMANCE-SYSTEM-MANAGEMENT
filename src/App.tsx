@@ -36,6 +36,55 @@ import { MaintenanceScheduleView } from './components/maintenance/MaintenanceSch
 import { GoogleReviewView } from './components/reviews/GoogleReviewView';
 import { SettingsModal } from './components/settings/SettingsModal';
 
+class MenuErrorBoundary extends React.Component<
+  { menuKey: string; onRecover: () => void; children: React.ReactNode },
+  { hasError: boolean; errorMsg: string }
+> {
+  constructor(props: { menuKey: string; onRecover: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMsg: error?.message || 'Terjadi kendala saat memuat tampilan.' };
+  }
+
+  componentDidUpdate(prevProps: { menuKey: string }) {
+    if (prevProps.menuKey !== this.props.menuKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMsg: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-6 rounded-2xl bg-white border border-rose-200 max-w-lg mx-auto my-8 text-center space-y-3">
+          <h3 className="text-base font-extrabold text-slate-900">Tampilan Mengalami Kendala</h3>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Sebagian data lokal tidak sesuai format. Klik tombol di bawah untuk memuat ulang halaman.
+          </p>
+          {this.state.errorMsg && (
+            <p className="text-[11px] text-rose-700 font-mono break-all bg-rose-50 p-2 rounded-lg">
+              {this.state.errorMsg}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, errorMsg: '' });
+              this.props.onRecover();
+            }}
+            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer transition"
+          >
+            Muat Ulang Tampilan
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function getTodayDateString(): string {
   const now = new Date();
   const year = now.getFullYear();
@@ -365,6 +414,10 @@ export default function App() {
               }}
               className="w-full max-w-full"
             >
+              <MenuErrorBoundary
+                menuKey={activeMenu}
+                onRecover={() => window.location.reload()}
+              >
               {/* Dashboard */}
               {activeMenu === 'dashboard' && isMenuAllowedForUser(currentUser, 'dashboard') && (
                 <ExecutiveDashboard
@@ -593,6 +646,7 @@ export default function App() {
                   onSessionReset={handleLogout}
                 />
               )}
+              </MenuErrorBoundary>
             </motion.div>
           </AnimatePresence>
         </main>

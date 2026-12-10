@@ -5758,18 +5758,52 @@ export const StorageService = {
     try {
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
+      const toSafeStr = (v: unknown, fallback = ''): string =>
+        typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback;
       const map = new Map<string, ToiletDamageHistoryRecord>();
       parsed.forEach((rec: any) => {
         if (!rec || !rec.id || !rec.outletId || !rec.itemKey) return;
-        const normOutletId = resolveMigratedOutletId(String(rec.outletId));
+        const normOutletId = resolveMigratedOutletId(toSafeStr(rec.outletId));
+        if (!normOutletId) return;
+        const itemKeyStr = toSafeStr(rec.itemKey);
+        const startDateStr = toSafeStr(rec.startDate) || toSafeStr(rec.lastDamagedDate);
+        const lastDamagedDateStr = toSafeStr(rec.lastDamagedDate) || startDateStr;
+        const fixedDateStr = toSafeStr(rec.fixedDate) || undefined;
+        const rawBrand = toSafeStr(rec.brand).trim();
+        const rawOutletName = toSafeStr(rec.outletName).trim();
+        const rawItemLabel = toSafeStr(rec.itemLabel).trim();
+        const fallbackLabel =
+          CHECKLIST_ITEMS.find((ci) => ci.key === itemKeyStr)?.label || itemKeyStr;
         const normalized: ToiletDamageHistoryRecord = {
           ...rec,
+          id: toSafeStr(rec.id),
           outletId: normOutletId,
+          outletName: rawOutletName || undefined,
+          itemKey: itemKeyStr as keyof ToiletChecklist,
+          itemLabel: rawItemLabel || fallbackLabel,
+          brand: rawBrand || undefined,
           status: rec.status === 'FIXED' ? 'FIXED' : 'OPEN',
           toiletType: rec.toiletType === 'Wanita' ? 'Wanita' : 'Pria',
+          startDate: startDateStr,
           startShow: Number(rec.startShow) || 1,
+          reportedBy: toSafeStr(rec.reportedBy, 'Cinema Staff') || 'Cinema Staff',
+          lastDamagedDate: lastDamagedDateStr,
           lastDamagedShow: Number(rec.lastDamagedShow) || Number(rec.startShow) || 1,
-          updatedAt: String(rec.updatedAt || rec.fixedDate || rec.lastDamagedDate || rec.startDate || ''),
+          fixedDate: fixedDateStr,
+          fixedShow: rec.fixedShow ? Number(rec.fixedShow) || undefined : undefined,
+          fixedBy: toSafeStr(rec.fixedBy).trim() || undefined,
+          durationDays:
+            typeof rec.durationDays === 'number' && Number.isFinite(rec.durationDays)
+              ? rec.durationDays
+              : undefined,
+          notes: toSafeStr(rec.notes).trim() || undefined,
+          repairNote: toSafeStr(rec.repairNote).trim() || undefined,
+          updatedAt:
+            toSafeStr(rec.updatedAt) ||
+            fixedDateStr ||
+            lastDamagedDateStr ||
+            startDateStr ||
+            '',
         };
         const existing = map.get(normalized.id);
         if (!existing || normalized.updatedAt >= existing.updatedAt) {
@@ -5857,7 +5891,11 @@ export const StorageService = {
       if (cmpDate !== 0) return cmpDate;
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
-    localStorage.setItem(KEYS.TOILET_DAMAGE_HISTORY, JSON.stringify(list));
+    try {
+      localStorage.setItem(KEYS.TOILET_DAMAGE_HISTORY, JSON.stringify(list));
+    } catch {
+      // ignore QuotaExceededError / private mode storage limits
+    }
     this.broadcastChange('toilet-damage-history');
 
     if (!skipSync) {
@@ -6076,35 +6114,42 @@ export const StorageService = {
     skipSync?: boolean;
     inspections?: ToiletInspectionRecord[];
   }): ToiletDamageHistoryRecord[] {
-    const EXCLUDED = new Set([
-      'hs-aeon-sentul-xxi',
-      'hs-margo-city-xxi',
-      'premiere-pesona-square-xxi',
-    ]);
-    const inspections = (options?.inspections ?? this.getInspections()).filter(
-      (ins) => ins && ins.outletId && ins.date && !EXCLUDED.has(resolveMigratedOutletId(ins.outletId))
-    );
-    if (inspections.length === 0) {
-      return this.getToiletDamageHistory();
-    }
-
-    const outletNameMap = new Map<string, string>();
-    [...this.getOutlets(), ...APAR_EXTRA_OUTLETS].forEach((o) => {
-      if (o?.id && o?.name) {
-        const nid = resolveMigratedOutletId(o.id);
-        if (!outletNameMap.has(nid)) {
-          outletNameMap.set(nid, formatCardInspectionOutletName(o.name));
-        }
+    try {
+      const EXCLUDED = new Set([
+        'hs-aeon-sentul-xxi',
+        'hs-margo-city-xxi',
+        'premiere-pesona-square-xxi',
+      ]);
+      const rawInspections = options?.inspections ?? this.getInspections();
+      const inspections = (Array.isArray(rawInspections) ? rawInspections : []).filter(
+        (ins) =>
+          ins &&
+          typeof ins.outletId === 'string' &&
+          typeof ins.date === 'string' &&
+          ins.date.trim() !== '' &&
+          !EXCLUDED.has(resolveMigratedOutletId(ins.outletId))
+      );
+      if (inspections.length === 0) {
+        return this.getToiletDamageHistory();
       }
-    });
 
-    const sortedInspections = [...inspections].sort((a, b) => {
-      const cmpDate = (a.date || '').localeCompare(b.date || '');
-      if (cmpDate !== 0) return cmpDate;
-      const cmpShow = (Number(a.showNumber) || 1) - (Number(b.showNumber) || 1);
-      if (cmpShow !== 0) return cmpShow;
-      return String((a as any).updatedAt || '').localeCompare(String((b as any).updatedAt || ''));
-    });
+      const outletNameMap = new Map<string, string>();
+      [...this.getOutlets(), ...APAR_EXTRA_OUTLETS].forEach((o) => {
+        if (o?.id && o?.name) {
+          const nid = resolveMigratedOutletId(String(o.id));
+          if (!outletNameMap.has(nid)) {
+            outletNameMap.set(nid, formatCardInspectionOutletName(String(o.name)));
+          }
+        }
+      });
+
+      const sortedInspections = [...inspections].sort((a, b) => {
+        const cmpDate = String(a.date || '').localeCompare(String(b.date || ''));
+        if (cmpDate !== 0) return cmpDate;
+        const cmpShow = (Number(a.showNumber) || 1) - (Number(b.showNumber) || 1);
+        if (cmpShow !== 0) return cmpShow;
+        return String((a as any).updatedAt || '').localeCompare(String((b as any).updatedAt || ''));
+      });
 
     const list = [...this.getToiletDamageHistory()];
     const deletedSet = this.getDeletedDamageSignatures();
@@ -6269,8 +6314,11 @@ export const StorageService = {
       }
     }
 
-    if (!changed) return list;
-    return this.saveToiletDamageHistoryList(list, Boolean(options?.skipSync));
+      if (!changed) return list;
+      return this.saveToiletDamageHistoryList(list, Boolean(options?.skipSync));
+    } catch {
+      return this.getToiletDamageHistory();
+    }
   },
 
   markDamageHistoryFixed(
