@@ -566,18 +566,9 @@ export default {
     const url = new URL(request.url);
 
     // When deployed as a dedicated QC Worker (e.g. cinema-quality-inspection), forward all /api/* calls
-    // to the primary Worker so D1, Edge Cache, Google Drive, and IoT share the exact same backend state.
-    const apiProxyOrigin = String(env?.API_PROXY_ORIGIN || '').trim().replace(/\/+$/, '');
-    if (apiProxyOrigin && url.pathname.startsWith('/api/')) {
-      const targetUrl = `${apiProxyOrigin}${url.pathname}${url.search}`;
-      const proxyHeaders = new Headers(request.headers);
-      proxyHeaders.delete('host');
-      return fetch(targetUrl, {
-        method: request.method,
-        headers: proxyHeaders,
-        body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-        redirect: 'follow',
-      });
+    // via Cloudflare Service Binding MAIN_APP to the primary Worker so D1, Edge Cache, Drive, and IoT share the exact same state.
+    if (env?.MAIN_APP && typeof env.MAIN_APP.fetch === 'function' && url.pathname.startsWith('/api/')) {
+      return env.MAIN_APP.fetch(request);
     }
 
     // Handle /api/maps-* routes inside Cloudflare Worker

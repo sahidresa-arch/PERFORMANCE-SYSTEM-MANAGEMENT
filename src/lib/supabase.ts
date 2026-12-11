@@ -520,7 +520,16 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
   };
 
   if (endpoints.length === 1) {
-    return fetchOne(endpoints[0]);
+    const primaryRes = await fetchOne(endpoints[0]);
+    if (
+      !primaryRes &&
+      typeof window !== 'undefined' &&
+      window.location?.origin !== LIVE_WORKER_ORIGINS[0] &&
+      Date.now() >= (workerEndpointBackoffUntil.get(LIVE_WORKER_ORIGINS[0]) || 0)
+    ) {
+      return fetchOne(`${LIVE_WORKER_ORIGINS[0]}/api/sync/query`);
+    }
+    return primaryRes;
   }
 
   const results = (await Promise.all(endpoints.map(fetchOne))).filter(Boolean);
@@ -616,6 +625,20 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
         primaryOk = true;
         primaryData = res.value.data;
       }
+    }
+  }
+
+  if (
+    !primaryOk &&
+    endpoints.length === 1 &&
+    !payload?.seedMode &&
+    typeof window !== 'undefined' &&
+    window.location?.origin !== LIVE_WORKER_ORIGINS[0] &&
+    Date.now() >= (workerEndpointBackoffUntil.get(LIVE_WORKER_ORIGINS[0]) || 0)
+  ) {
+    const fallbackRes = await postOne(`${LIVE_WORKER_ORIGINS[0]}/api/sync/upsert`);
+    if (fallbackRes.ok) {
+      return fallbackRes;
     }
   }
 
