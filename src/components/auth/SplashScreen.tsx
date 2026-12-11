@@ -22,7 +22,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ user, onComplete }) 
       case 'cleaner':
         return 'Cleaner Staff • Hygiene Access';
       case 'quality_control':
-        return 'Quality Control • Inspection & Maintenance';
+        return 'Cinema Quality Inspection • QC Access';
       default:
         return 'XXI VIP Member';
     }

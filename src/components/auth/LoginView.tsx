@@ -1,6 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User } from '../../types';
 import { StorageService } from '../../lib/storage';
+import {
+  DEFAULT_FOOTER_TEXT,
+  DEFAULT_LOGIN_SUBTITLE,
+  QC_FOOTER_TEXT,
+  QC_LOGIN_SUBTITLE,
+  isQcPortalUrl,
+  syncDocumentBranding,
+} from '../../lib/branding';
 import {
   Mail,
   Lock,
@@ -16,10 +24,15 @@ interface LoginViewProps {
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
+  const isQcPortal = isQcPortalUrl();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    syncDocumentBranding(null);
+  }, []);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +113,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </h1>
 
           <p className="text-[11px] uppercase tracking-widest font-bold text-amber-900/70 mt-2">
-            PERFORMANCE SYSTEM MANAGEMENT
+            {isQcPortal ? QC_LOGIN_SUBTITLE : DEFAULT_LOGIN_SUBTITLE}
           </p>
         </div>
 
@@ -188,7 +201,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
       {/* Footer */}
       <div className="py-2 text-[11px] text-slate-500 text-center font-medium">
-        &copy; 2026 Cinema XXI Performance Management System. All rights reserved.
+        {isQcPortal ? QC_FOOTER_TEXT : DEFAULT_FOOTER_TEXT}
       </div>
     </div>
   );

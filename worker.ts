@@ -1568,6 +1568,72 @@ export default {
       }
     }
 
+    // Rewrite HTML title & OpenGraph preview tags for Quality Control portal links (/qc or ?mode=qc)
+    const normalizedPath = url.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    const qcParam = String(
+      url.searchParams.get('mode') ||
+        url.searchParams.get('portal') ||
+        url.searchParams.get('view') ||
+        url.searchParams.get('app') ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    const isQcLink =
+      normalizedPath === '/qc' ||
+      normalizedPath.startsWith('/qc/') ||
+      qcParam === 'qc' ||
+      qcParam === 'quality-control' ||
+      qcParam === 'inspection';
+
+    if (
+      request.method === 'GET' &&
+      isQcLink &&
+      env &&
+      env.ASSETS &&
+      typeof env.ASSETS.fetch === 'function'
+    ) {
+      try {
+        const shellResp = await env.ASSETS.fetch(
+          new Request(new URL('/', url.origin), {
+            method: 'GET',
+            headers: { Accept: 'text/html' },
+          })
+        );
+        const contentType = shellResp.headers.get('content-type') || '';
+        if (shellResp.ok && contentType.includes('text/html')) {
+          const rawHtml = await shellResp.text();
+          const qcTitle = 'Cinema Quality Inspection';
+          const qcDesc =
+            'Cinema Quality Inspection — Sistem inspeksi higienitas toilet, aset studio, dan pemeliharaan outlet Cinema XXI.';
+          const rewrittenHtml = rawHtml
+            .replace(/<title>[\s\S]*?<\/title>/i, `<title>${qcTitle}</title>`)
+            .replace(
+              /<meta\s+property=["']og:title["'][^>]*>/i,
+              `<meta property="og:title" content="${qcTitle}" />`
+            )
+            .replace(
+              /<meta\s+name=["']description["'][^>]*>/i,
+              `<meta name="description" content="${qcDesc}" />`
+            )
+            .replace(
+              /<meta\s+property=["']og:description["'][^>]*>/i,
+              `<meta property="og:description" content="${qcDesc}" />`
+            );
+
+          return new Response(rewrittenHtml, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            },
+          });
+        }
+      } catch {
+        // fallback to normal asset fetch
+      }
+    }
+
     // Serve static frontend assets (./dist)
     if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
       return env.ASSETS.fetch(request);

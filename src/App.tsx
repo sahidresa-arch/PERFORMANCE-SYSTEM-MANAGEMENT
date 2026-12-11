@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User } from './types';
 import { StorageService } from './lib/storage';
+import { syncDocumentBranding } from './lib/branding';
 import {
   restoreLocalVaultIfEmpty,
   scheduleLocalVaultBackup,
@@ -294,6 +295,10 @@ export default function App() {
       if (cleanupSupabase) cleanupSupabase();
     };
   }, [currentUser?.outletId, currentUser?.role, realtimeConfigRev]);
+
+  useEffect(() => {
+    syncDocumentBranding(currentUser);
+  }, [currentUser]);
 
   useEffect(() => {
     const handleQuotaExceeded = () => setIsMapsQuotaExceeded(true);

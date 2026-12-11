@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Area, Outlet, User } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { INITIAL_USERS } from '../../lib/constants';
+import { getQcPortalShareUrl } from '../../lib/branding';
 import {
   APAR_EXTRA_OUTLETS,
   EXTRA_MAINTENANCE_AREAS,
@@ -30,6 +31,8 @@ import {
   AlertTriangle,
   FileSpreadsheet,
   Download,
+  Copy,
+  Link2,
 } from 'lucide-react';
 
 interface UserOutletManagementProps {
@@ -1087,6 +1090,42 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
             </span>
           </button>
         </div>
+
+        {selectedRoleFilter === 'quality_control' && (
+          <div className="mb-4 p-3 rounded-2xl bg-cyan-50/80 border border-cyan-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center space-x-2 min-w-0">
+              <Link2 className="w-4 h-4 text-cyan-700 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-bold text-cyan-950">
+                  Link Tampilan Khusus Quality Control (Cinema Quality Inspection)
+                </p>
+                <p className="text-[11px] text-cyan-800 font-mono truncate">
+                  {getQcPortalShareUrl()}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const url = getQcPortalShareUrl();
+                navigator.clipboard?.writeText(url).then(
+                  () => {
+                    setNotification('Link Cinema Quality Inspection (/qc) berhasil disalin!');
+                    setTimeout(() => setNotification(''), 3500);
+                  },
+                  () => {
+                    setNotification(`Gunakan link QC: ${url}`);
+                    setTimeout(() => setNotification(''), 4500);
+                  }
+                );
+              }}
+              className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-xs flex items-center space-x-1.5 shrink-0 cursor-pointer transition"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Salin Link QC</span>
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">

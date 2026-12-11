@@ -450,7 +450,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-1.5">
             {!collapsed && (
               <span className="px-3 text-[10px] font-bold text-[#6D28D9] uppercase tracking-wider block mb-1">
-                Akses Quality Control
+                Cinema Quality Inspection
               </span>
             )}
 
@@ -625,7 +625,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Footer */}
       {!collapsed ? (
         <div className="p-3 border-t border-[#E5E7EB] text-[10px] text-center text-[#9CA3AF] bg-[#FFFFFF] shrink-0">
-          <p className="font-semibold text-[#6B7280]">Cloudflare Pages &bull; Realtime</p>
+          <p className="font-semibold text-[#6B7280]">
+            {isQualityControl ? 'Cinema Quality Inspection' : 'Cloudflare Pages • Realtime'}
+          </p>
           <p className="text-[#9CA3AF]">Cinema XXI Bogor 1 & 2</p>
         </div>
       ) : (

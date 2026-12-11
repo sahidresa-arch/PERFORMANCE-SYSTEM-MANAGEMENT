@@ -1616,6 +1616,36 @@ async function startServer() {
     res.status(404).end();
   });
 
+  const isQcHtmlRequest = (req: express.Request): boolean => {
+    if (req.method !== 'GET') return false;
+    const normPath = String(req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
+    if (normPath === '/qc' || normPath.startsWith('/qc/')) return true;
+    if (normPath !== '/') return false;
+    const q = req.query || {};
+    const mode = String(q.mode || q.portal || q.view || q.app || '').trim().toLowerCase();
+    return mode === 'qc' || mode === 'quality-control' || mode === 'inspection';
+  };
+
+  const rewriteQcHtmlMeta = (html: string): string => {
+    const qcTitle = 'Cinema Quality Inspection';
+    const qcDesc =
+      'Cinema Quality Inspection — Sistem inspeksi higienitas toilet, aset studio, dan pemeliharaan outlet Cinema XXI.';
+    return html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${qcTitle}</title>`)
+      .replace(
+        /<meta\s+property=["']og:title["'][^>]*>/i,
+        `<meta property="og:title" content="${qcTitle}" />`
+      )
+      .replace(
+        /<meta\s+name=["']description["'][^>]*>/i,
+        `<meta name="description" content="${qcDesc}" />`
+      )
+      .replace(
+        /<meta\s+property=["']og:description["'][^>]*>/i,
+        `<meta property="og:description" content="${qcDesc}" />`
+      );
+  };
+
   // Mount Vite in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
     process.env.DISABLE_HMR = 'true';
@@ -1629,6 +1659,14 @@ async function startServer() {
     app.use(async (req, res, next) => {
       try {
         const vite = await vitePromise;
+        if (isQcHtmlRequest(req) && String(req.headers.accept || '').includes('text/html')) {
+          const templatePath = path.join(process.cwd(), 'index.html');
+          const rawTemplate = fs.readFileSync(templatePath, 'utf-8');
+          const qcHtml = rewriteQcHtmlMeta(rawTemplate);
+          const transformed = await vite.transformIndexHtml(req.originalUrl, qcHtml);
+          res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(transformed);
+          return;
+        }
         vite.middlewares(req, res, next);
       } catch (err) {
         next(err);
@@ -1636,6 +1674,19 @@ async function startServer() {
     });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.use((req, res, next) => {
+      if (isQcHtmlRequest(req)) {
+        try {
+          const indexFile = path.join(distPath, 'index.html');
+          const rawHtml = fs.readFileSync(indexFile, 'utf-8');
+          res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(rewriteQcHtmlMeta(rawHtml));
+          return;
+        } catch {
+          // fallback
+        }
+      }
+      next();
+    });
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

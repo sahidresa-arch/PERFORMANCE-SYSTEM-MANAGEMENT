@@ -80,7 +80,9 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <div className="leading-tight text-left">
             <span className="text-[8px] uppercase font-bold text-[#6D28D9] tracking-wider block">
-              ROLE: {currentUser?.role?.toUpperCase() || 'ADMIN'}
+              {currentUser?.role === 'quality_control'
+                ? 'CINEMA QUALITY INSPECTION'
+                : `ROLE: ${currentUser?.role?.toUpperCase() || 'ADMIN'}`}
             </span>
             <span className="text-[10px] font-bold text-[#111827] truncate max-w-[100px] block">
               {currentUser?.name || 'Administrator'}
