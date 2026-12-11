@@ -1621,6 +1621,21 @@ async function startServer() {
     const normPath = String(req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
     if (normPath === '/qc' || normPath.startsWith('/qc/')) return true;
     if (normPath !== '/') return false;
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || req.hostname || '')
+      .trim()
+      .toLowerCase()
+      .split(':')[0];
+    if (
+      reqHost.includes('quality-inspection') ||
+      reqHost.includes('qualityinspection') ||
+      reqHost.includes('cinema-quality') ||
+      reqHost.includes('cinemaquality') ||
+      reqHost.startsWith('qc.') ||
+      reqHost.startsWith('inspection.') ||
+      reqHost.startsWith('quality.')
+    ) {
+      return true;
+    }
     const q = req.query || {};
     const mode = String(q.mode || q.portal || q.view || q.app || '').trim().toLowerCase();
     return mode === 'qc' || mode === 'quality-control' || mode === 'inspection';

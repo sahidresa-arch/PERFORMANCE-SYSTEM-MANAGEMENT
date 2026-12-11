@@ -346,6 +346,16 @@ const LIVE_WORKER_ORIGINS = [
 
 const workerEndpointBackoffUntil = new Map<string, number>();
 
+function isExpressBridgeHost(hostname?: string): boolean {
+  const host = String(hostname || '').trim().toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.webcontainer.io')
+  );
+}
+
 function getWorkerSyncEndpoints(
   action: 'query' | 'upsert' | 'status',
   isSeedMode = false
@@ -359,8 +369,8 @@ function getWorkerSyncEndpoints(
   };
   if (typeof window !== 'undefined') {
     const host = window.location?.hostname || '';
-    if (host.includes('bdv3.workers.dev') || host.includes('pages.dev')) {
-      // Single same-origin Worker request only — prevents doubling Cloudflare Worker invocations across v1/v2 on the same account
+    if (!isExpressBridgeHost(host)) {
+      // Single same-origin Worker request only (workers.dev, pages.dev, and Custom Domains)
       return endpoints;
     } else if (!isSeedMode) {
       // On AI Studio / localhost, bridge to primary Worker only (halves cross-origin Worker requests)
@@ -4173,7 +4183,7 @@ export async function pullMaintenanceNow(): Promise<{
   try {
     if (typeof window !== 'undefined') {
       const host = window.location?.hostname || '';
-      if (!host.includes('bdv3.workers.dev')) {
+      if (isExpressBridgeHost(host)) {
         try {
           const bridgeResp = await fetch('/api/sync/pull-live', {
             method: 'POST',
@@ -5621,11 +5631,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     StorageService.broadcastChange('movies');
   };
 
-  // 2. Internal Server Sync Engine Real-Time Stream (Hanya pada Express/Node; skip di Workers/Pages agar tidak membuang kuota request harian)
+  // 2. Internal Server Sync Engine Real-Time Stream (Hanya pada Express/Node; skip di Workers/Pages/Custom Domain agar tidak membuang kuota request harian)
   let eventSource: EventSource | null = null;
   const hostName = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
-  const isEdgeStaticHost =
-    hostName.includes('workers.dev') || hostName.includes('pages.dev');
+  const isEdgeStaticHost = !isExpressBridgeHost(hostName);
   if (!isEdgeStaticHost) {
     try {
       eventSource = new EventSource('/api/sync/stream');

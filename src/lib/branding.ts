@@ -12,9 +12,44 @@ export const QC_APP_DESCRIPTION =
 export const QC_LOGIN_SUBTITLE = 'CINEMA QUALITY INSPECTION';
 export const QC_FOOTER_TEXT = '© 2026 Cinema Quality Inspection. All rights reserved.';
 
+export function isQcHostname(hostname?: string): boolean {
+  const host = String(
+    hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
+  )
+    .trim()
+    .toLowerCase()
+    .split(':')[0];
+
+  if (!host) return false;
+
+  // Optional explicit custom domains via env (comma-separated)
+  try {
+    const envHosts = String((import.meta as any)?.env?.VITE_QC_HOSTNAMES || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (envHosts.includes(host)) return true;
+  } catch {
+    // ignore
+  }
+
+  return (
+    host.includes('quality-inspection') ||
+    host.includes('qualityinspection') ||
+    host.includes('cinema-quality') ||
+    host.includes('cinemaquality') ||
+    host.startsWith('qc.') ||
+    host.startsWith('inspection.') ||
+    host.startsWith('quality.')
+  );
+}
+
 export function isQcPortalUrl(): boolean {
   if (typeof window === 'undefined') return false;
   try {
+    if (isQcHostname(window.location.hostname)) {
+      return true;
+    }
     const pathname = window.location.pathname.toLowerCase().replace(/\/+$/, '');
     if (pathname === '/qc' || pathname.startsWith('/qc/')) {
       return true;
@@ -37,13 +72,16 @@ export function isQcPortalUrl(): boolean {
 
 export function shouldUseQcBranding(user?: User | null): boolean {
   if (user) {
-    return user.role === 'quality_control';
+    return user.role === 'quality_control' || isQcHostname();
   }
   return isQcPortalUrl();
 }
 
 export function getQcPortalShareUrl(): string {
   if (typeof window === 'undefined') return '/qc';
+  if (isQcHostname(window.location.hostname)) {
+    return window.location.origin;
+  }
   return `${window.location.origin}/qc`;
 }
 

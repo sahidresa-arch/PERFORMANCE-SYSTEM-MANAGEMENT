@@ -1568,8 +1568,30 @@ export default {
       }
     }
 
-    // Rewrite HTML title & OpenGraph preview tags for Quality Control portal links (/qc or ?mode=qc)
+    // Rewrite HTML title & OpenGraph preview tags for Quality Control custom domains or /qc links
     const normalizedPath = url.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    const reqHost = (
+      request.headers.get('x-forwarded-host') ||
+      request.headers.get('host') ||
+      url.hostname ||
+      ''
+    )
+      .trim()
+      .toLowerCase()
+      .split(':')[0];
+    const isQcDomain =
+      reqHost.includes('quality-inspection') ||
+      reqHost.includes('qualityinspection') ||
+      reqHost.includes('cinema-quality') ||
+      reqHost.includes('cinemaquality') ||
+      reqHost.startsWith('qc.') ||
+      reqHost.startsWith('inspection.') ||
+      reqHost.startsWith('quality.') ||
+      String(env?.QC_HOSTNAMES || '')
+        .split(',')
+        .map((s: string) => s.trim().toLowerCase())
+        .filter(Boolean)
+        .includes(reqHost);
     const qcParam = String(
       url.searchParams.get('mode') ||
         url.searchParams.get('portal') ||
@@ -1580,6 +1602,7 @@ export default {
       .trim()
       .toLowerCase();
     const isQcLink =
+      ((normalizedPath === '/' || normalizedPath === '/index.html') && isQcDomain) ||
       normalizedPath === '/qc' ||
       normalizedPath.startsWith('/qc/') ||
       qcParam === 'qc' ||
