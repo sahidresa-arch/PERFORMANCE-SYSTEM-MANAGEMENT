@@ -565,6 +565,21 @@ export default {
   async fetch(request: Request, env: any, ctx: any): Promise<Response> {
     const url = new URL(request.url);
 
+    // When deployed as a dedicated QC Worker (e.g. cinema-quality-inspection), forward all /api/* calls
+    // to the primary Worker so D1, Edge Cache, Google Drive, and IoT share the exact same backend state.
+    const apiProxyOrigin = String(env?.API_PROXY_ORIGIN || '').trim().replace(/\/+$/, '');
+    if (apiProxyOrigin && url.pathname.startsWith('/api/')) {
+      const targetUrl = `${apiProxyOrigin}${url.pathname}${url.search}`;
+      const proxyHeaders = new Headers(request.headers);
+      proxyHeaders.delete('host');
+      return fetch(targetUrl, {
+        method: request.method,
+        headers: proxyHeaders,
+        body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+        redirect: 'follow',
+      });
+    }
+
     // Handle /api/maps-* routes inside Cloudflare Worker
     if (
       url.pathname === '/api/maps-config' ||
