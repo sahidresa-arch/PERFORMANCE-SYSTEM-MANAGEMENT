@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   User,
   Outlet,
@@ -568,9 +568,61 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   const [isSyncingLive, setIsSyncingLive] = useState(false);
   const [isSavingInspection, setIsSavingInspection] = useState(false);
-  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
-    StorageService.getPendingInspectionSyncIds().length
+  const [pendingSyncIds, setPendingSyncIds] = useState<string[]>(() =>
+    StorageService.getPendingInspectionSyncIds()
   );
+  const pendingSyncCount = pendingSyncIds.length;
+  const pendingSyncIdSet = useMemo(() => new Set(pendingSyncIds), [pendingSyncIds]);
+  const [isPendingSyncModalOpen, setIsPendingSyncModalOpen] = useState<boolean>(false);
+  const [pendingModalNotice, setPendingModalNotice] = useState<string>('');
+  const hasAutoPromptedPendingRef = useRef<boolean>(false);
+
+  const pendingSyncDetails = useMemo(() => {
+    if (pendingSyncIds.length === 0) return [];
+    const byId = new Map<string, ToiletInspectionRecord>();
+    for (const item of inspections) {
+      if (item?.id) byId.set(item.id, item);
+    }
+    return pendingSyncIds.map((id) => {
+      const rec = byId.get(id);
+      if (rec) {
+        const outletLabel =
+          outlets.find((o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(rec.outletId))
+            ?.name || rec.outletId;
+        return {
+          id,
+          outletName: outletLabel,
+          showNumber: Number(rec.showNumber) || 1,
+          type: rec.type,
+          time: rec.time || '-',
+          date: rec.date,
+        };
+      }
+      const match = id.match(/^(.*)-(\d{4}-\d{2}-\d{2})-show(\d+)-(Pria|Wanita)$/);
+      if (match) {
+        const rawOutlet = match[1];
+        const outletLabel =
+          outlets.find((o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(rawOutlet))
+            ?.name || rawOutlet;
+        return {
+          id,
+          outletName: outletLabel,
+          showNumber: Number(match[3]) || 1,
+          type: match[4] as 'Pria' | 'Wanita',
+          time: 'Tersimpan di HP',
+          date: match[2],
+        };
+      }
+      return {
+        id,
+        outletName: selectedOutlet.name,
+        showNumber: 1,
+        type: 'Pria' as const,
+        time: 'Tersimpan di HP',
+        date: selectedDate,
+      };
+    });
+  }, [pendingSyncIds, inspections, outlets, selectedOutlet.name, selectedDate]);
 
   // Google Drive & Photo Inspection State (Foto General + Temuan Rusak)
   const [driveConfigStatus, setDriveConfigStatus] = useState<DriveConfigStatus>({
@@ -603,12 +655,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   }, []);
 
   const refreshPendingSyncCount = useCallback(() => {
-    setPendingSyncCount(StorageService.getPendingInspectionSyncIds().length);
+    setPendingSyncIds(StorageService.getPendingInspectionSyncIds());
   }, []);
 
   const handleManualInspectionSync = async () => {
     setIsSyncingLive(true);
     setErrorMessage('');
+    setPendingModalNotice('');
     try {
       const m = await import('../../lib/supabase');
       const targetOutlet =
@@ -630,15 +683,19 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       refreshPendingSyncCount();
       const remCount = StorageService.getPendingInspectionSyncIds().length;
       if (remCount === 0 && (flushRes.cloudSynced || flushRes.workerSynced || pushed)) {
+        setIsPendingSyncModalOpen(false);
+        setPendingModalNotice('');
         setStatusMessage('Seluruh laporan Show di perangkat ini berhasil disinkronkan ke Server Pusat!');
         setTimeout(() => setStatusMessage(''), 4000);
       } else if (remCount > 0) {
-        setErrorMessage(
-          `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik Kirim Sekarang lagi.`
-        );
+        const msg = `Masih ada ${remCount} laporan Show yang belum masuk ke Server Pusat. Pastikan sinyal internet HP stabil lalu klik Kirim Sekarang lagi.`;
+        setPendingModalNotice(msg);
+        setIsPendingSyncModalOpen(true);
       }
     } catch {
-      setErrorMessage('Gagal menyinkronkan ke Server Pusat. Periksa koneksi internet Anda lalu coba lagi.');
+      const msg = 'Gagal menyinkronkan ke Server Pusat. Periksa koneksi internet Anda lalu coba lagi.';
+      setPendingModalNotice(msg);
+      setIsPendingSyncModalOpen(true);
     } finally {
       setIsSyncingLive(false);
     }
@@ -724,6 +781,22 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
     const liveInterval = setInterval(runLiveInspectionSync, 90000);
 
+    const retryPendingInterval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (StorageService.getPendingInspectionSyncIds().length === 0) return;
+      import('../../lib/supabase')
+        .then(async (m) => {
+          if (m.isWorkerRateLimited()) return;
+          await m.flushPendingInspectionSyncs().catch(() => null);
+          if (outletToHeal) {
+            await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
+          }
+          refreshPendingSyncCount();
+        })
+        .catch(() => {});
+    }, 25000);
+
     const handleStorageUpdate = (e: any) => {
       const isNativeStorageEvent = e instanceof StorageEvent;
       if (isNativeStorageEvent) {
@@ -755,6 +828,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     document.addEventListener('visibilitychange', handleReconnectOrVisible);
     return () => {
       clearInterval(liveInterval);
+      clearInterval(retryPendingInterval);
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
       window.removeEventListener('online', handleReconnectOrVisible);
@@ -817,6 +891,32 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     isSavingInspection,
     selectedOutlet.name,
     formShowNumber,
+  ]);
+
+  // Tutup otomatis popup bila seluruh antrean pending berhasil terkirim, atau buka otomatis saat masuk masih ada data tertunda
+  useEffect(() => {
+    if (pendingSyncCount === 0) {
+      setIsPendingSyncModalOpen(false);
+      setPendingModalNotice('');
+      return;
+    }
+    if (
+      hasSyncedRemoteAssets &&
+      !hasAutoPromptedPendingRef.current &&
+      !assetModalState?.isOpen &&
+      !isSavingInspection
+    ) {
+      hasAutoPromptedPendingRef.current = true;
+      setPendingModalNotice(
+        `Terdapat ${pendingSyncCount} laporan Show yang tersimpan di HP namun belum masuk ke Server Live.`
+      );
+      setIsPendingSyncModalOpen(true);
+    }
+  }, [
+    pendingSyncCount,
+    hasSyncedRemoteAssets,
+    assetModalState?.isOpen,
+    isSavingInspection,
   ]);
 
   // Guard Check: Check if an inspection already exists for this exact combination
@@ -1150,9 +1250,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }, 5000);
     } else {
       setStatusMessage('');
-      setErrorMessage(
-        `Show ${currentShow} tersimpan di HP (${savedRecord.time}), namun BELUM terkirim ke Server Pusat karena sinyal lemah/offline. Jangan langsung tutup halaman — pindah ke sinyal lebih stabil lalu klik tombol "Kirim Sekarang".`
+      setErrorMessage('');
+      setPendingModalNotice(
+        `Show ${currentShow} (${targetToiletType}) tersimpan aman di HP (${savedRecord.time}), namun BELUM terkirim ke Server Live karena sinyal terputus atau server sedang sibuk.`
       );
+      setIsPendingSyncModalOpen(true);
     }
   };
 
@@ -1760,30 +1862,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {pendingSyncCount > 0 && (
-        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-start space-x-2.5">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-extrabold uppercase tracking-tight">
-                {`${pendingSyncCount} Laporan Show Belum Terkirim ke Server Pusat`}
-              </div>
-              <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
-                Data sudah aman di HP ini, namun belum tampil di link pengawas/pusat karena koneksi saat simpan terputus. Pastikan sinyal aktif lalu klik tombol Kirim Sekarang.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleManualInspectionSync}
-            disabled={isSyncingLive}
-            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 text-white text-xs font-black uppercase tracking-wide shrink-0 cursor-pointer transition flex items-center space-x-1.5 shadow-xs whitespace-nowrap"
-          >
-            <RotateCcw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
-            <span>{isSyncingLive ? 'Mengirim...' : 'Kirim Sekarang'}</span>
-          </button>
-        </div>
-      )}
 
       {statusMessage && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center space-x-2 animate-in fade-in shadow-sm">
@@ -2163,12 +2241,37 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   </div>
                 </div>
 
+                {pendingSyncCount > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        {pendingSyncCount} laporan Show masih tersimpan di HP &amp; belum terkirim ke Server Live.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleManualInspectionSync}
+                      disabled={isSyncingLive}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 text-white text-[11px] font-black uppercase tracking-wide shrink-0 cursor-pointer transition flex items-center space-x-1.5 self-start sm:self-auto"
+                    >
+                      <RotateCcw className={`w-3 h-3 ${isSyncingLive ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingLive ? 'Mengirim...' : 'Kirim Sekarang'}</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                   {[1, 2, 3, 4, 5].map((sh) => {
                     const completed = isShowCompleted(sh, formOutletId, formToiletType);
                     const unlocked = isShowUnlocked(sh, formOutletId, formToiletType);
                     const isActive = formShowNumber === sh;
                     const rec = getShowRecord(sh, formOutletId, formToiletType);
+                    const canonicalShowId = `${resolveMigratedOutletId(formOutletId)}-${selectedDate}-show${sh}-${formToiletType}`;
+                    const isPendingUpload =
+                      completed &&
+                      (pendingSyncIdSet.has(canonicalShowId) ||
+                        (rec?.id ? pendingSyncIdSet.has(rec.id) : false));
 
                     return (
                       <button
@@ -2178,6 +2281,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                         className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between relative ${
                           isActive
                             ? 'bg-amber-500 text-white border-amber-600 shadow-md shadow-amber-500/20 ring-2 ring-amber-300 cursor-pointer'
+                            : isPendingUpload
+                            ? 'bg-amber-50 text-amber-950 border-amber-400 hover:bg-amber-100/80 cursor-pointer'
                             : completed
                             ? 'bg-emerald-50/80 text-emerald-950 border-emerald-300 hover:bg-emerald-100/70 cursor-pointer'
                             : unlocked
@@ -2189,7 +2294,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           <span className="text-xs font-black uppercase tracking-tight">
                             SHOW {sh}
                           </span>
-                          {completed ? (
+                          {isPendingUpload ? (
+                            <AlertCircle
+                              className={`w-4 h-4 shrink-0 ${
+                                isActive ? 'text-white' : 'text-amber-600'
+                              }`}
+                            />
+                          ) : completed ? (
                             <CheckCircle2
                               className={`w-4 h-4 shrink-0 ${
                                 isActive ? 'text-white' : 'text-emerald-600'
@@ -2207,7 +2318,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                         </div>
 
                         <div className="text-[10px] font-bold leading-tight">
-                          {completed ? (
+                          {isPendingUpload ? (
+                            <span className={isActive ? 'text-amber-100' : 'text-amber-800'}>
+                              ⏳ Belum Terkirim ({rec?.time || 'Di HP'})
+                            </span>
+                          ) : completed ? (
                             <span className={isActive ? 'text-amber-100' : 'text-emerald-700'}>
                               ✓ Sudah Ceklis ({rec?.time || 'Selesai'})
                             </span>
@@ -4223,6 +4338,98 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           </div>
         );
       })()}
+
+      {/* Modal Popup Tengah: Peringatan Laporan Belum Terkirim ke Server Live */}
+      {isPendingSyncModalOpen && pendingSyncCount > 0 && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white border border-amber-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-3">
+              <div className="flex items-center space-x-3">
+                <span className="p-2.5 rounded-2xl bg-amber-500 text-white shadow-xs shrink-0">
+                  <AlertCircle className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-tight text-slate-900">
+                    Laporan Belum Masuk Server Live
+                  </h3>
+                  <p className="text-[11px] font-bold text-amber-900">
+                    {pendingSyncCount} Laporan Show Masih Tersimpan di HP
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPendingSyncModalOpen(false)}
+                className="p-1.5 rounded-xl text-amber-900/70 hover:text-amber-950 hover:bg-amber-200/60 transition cursor-pointer"
+                aria-label="Tutup sementara"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs text-slate-800 leading-relaxed space-y-1.5">
+                <p className="font-bold text-amber-950">
+                  {pendingModalNotice ||
+                    'Pengiriman ke server terhenti karena sinyal terputus atau beban server sempat penuh.'}
+                </p>
+                <p className="text-[11px] font-semibold text-slate-600">
+                  Data sudah aman di HP ini (<strong>jangan hapus cache/data browser</strong>). Pastikan sinyal aktif lalu tekan <strong>Kirim Sekarang</strong> agar tampil di link pusat.
+                </p>
+              </div>
+
+              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Daftar Show Belum Terkirim:
+                </div>
+                {pendingSyncDetails.slice(0, 8).map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-slate-900 truncate">
+                        Show {item.showNumber} &middot; Toilet {item.type}
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-500 truncate">
+                        {item.outletName} &middot; {item.date}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold shrink-0">
+                      ⏳ {item.time}
+                    </span>
+                  </div>
+                ))}
+                {pendingSyncDetails.length > 8 && (
+                  <div className="text-[11px] font-bold text-slate-500 text-center pt-1">
+                    +{pendingSyncDetails.length - 8} laporan lainnya
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsPendingSyncModalOpen(false)}
+                  disabled={isSyncingLive}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold cursor-pointer transition"
+                >
+                  Nanti (Tutup)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualInspectionSync}
+                  disabled={isSyncingLive}
+                  className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 text-white text-xs font-black uppercase tracking-wide cursor-pointer transition flex items-center justify-center space-x-2 shadow-md shadow-amber-500/20"
+                >
+                  <RotateCcw className={`w-4 h-4 ${isSyncingLive ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingLive ? 'Mengirim ke Server...' : 'Kirim Sekarang'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

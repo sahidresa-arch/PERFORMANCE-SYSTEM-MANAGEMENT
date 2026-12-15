@@ -2112,8 +2112,8 @@ export async function syncInspectionToSupabaseDetailed(
       StorageService.clearInspectionPendingSync(
         lightweightDeltaPayload.map((item) => item.id)
       );
-    } else if (!billingRestricted) {
-      // Jadwalkan auto-retry cepat di background hanya bila benar-benar gagal ke Worker & Cloud saat offline
+    } else {
+      // Jadwalkan auto-retry cepat di background agar Worker tetap dicoba ulang meski Supabase Cloud restricted
       setTimeout(() => {
         flushPendingInspectionSyncs().catch(() => {});
       }, 2500);

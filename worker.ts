@@ -19,6 +19,8 @@ if (!g.__CINEMA_XXI_EDGE_STORE__) {
     cinema_occupancy: {},
     cinema_config: {},
     hydrated: false,
+    lastD1Watermark: '',
+    lastEdgeCachePersistAt: 0,
   };
 }
 
@@ -66,6 +68,7 @@ function isNewerOrEqualIso(nextVal: any, prevVal: any): boolean {
 }
 
 function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
+  const maxItems = isDelta ? 2200 : 2400;
   const cutoffDate = new Date(Date.now() - (isDelta ? 3 : 14) * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
@@ -77,6 +80,10 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
   });
 
   const baseList = filtered.length > 0 ? filtered : shows;
+  if (baseList.length <= maxItems) {
+    return baseList;
+  }
+
   baseList.sort((a: any, b: any) => {
     const dA = String(a?.date || '');
     const dB = String(b?.date || '');
@@ -87,13 +94,7 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
     return (Number(a?.showNumber) || 0) - (Number(b?.showNumber) || 0);
   });
 
-  if (isDelta && baseList.length > 2600) {
-    return baseList.slice(-2600);
-  }
-  if (!isDelta && baseList.length > 4000) {
-    return baseList.slice(-4000);
-  }
-  return baseList;
+  return baseList.slice(-maxItems);
 }
 
 function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
@@ -302,19 +303,44 @@ async function ensureD1Table(db: any): Promise<void> {
   }
 }
 
-async function getD1StoreData(env: any): Promise<{ data: any | null; isEmpty: boolean }> {
+async function getD1StoreData(
+  env: any,
+  sinceIso?: string
+): Promise<{ data: any | null; isEmpty: boolean; maxUpdatedAt: string }> {
   const db = env?.DB || env?.SYNC_DB;
-  if (!db || typeof db.prepare !== 'function') return { data: null, isEmpty: false };
+  if (!db || typeof db.prepare !== 'function') {
+    return { data: null, isEmpty: false, maxUpdatedAt: sinceIso || '' };
+  }
   try {
     await ensureD1Table(db);
-    const res: any = await db.prepare('SELECT key, value FROM cinema_xxi_sync_kv').all();
-    const rows: Array<{ key: string; value: string }> = Array.isArray(res?.results) ? res.results : [];
-    if (rows.length === 0) return { data: null, isEmpty: true };
+    let rows: Array<{ key: string; value: string; updated_at?: string }> = [];
+    if (sinceIso) {
+      const res: any = await db
+        .prepare(
+          "SELECT key, value, updated_at FROM cinema_xxi_sync_kv WHERE updated_at >= ? AND key NOT LIKE '%::chunk::%'"
+        )
+        .bind(sinceIso)
+        .all();
+      rows = Array.isArray(res?.results) ? res.results : [];
+      if (rows.length === 0) {
+        return { data: null, isEmpty: false, maxUpdatedAt: sinceIso };
+      }
+    } else {
+      const res: any = await db
+        .prepare('SELECT key, value, updated_at FROM cinema_xxi_sync_kv')
+        .all();
+      rows = Array.isArray(res?.results) ? res.results : [];
+      if (rows.length === 0) return { data: null, isEmpty: true, maxUpdatedAt: '' };
+    }
 
     const rowMap = new Map<string, string>();
+    let maxUpdatedAt = sinceIso || '';
     for (const r of rows) {
       if (r && typeof r.key === 'string' && typeof r.value === 'string') {
         rowMap.set(r.key, r.value);
+        if (r.updated_at && String(r.updated_at) > maxUpdatedAt) {
+          maxUpdatedAt = String(r.updated_at);
+        }
       }
     }
 
@@ -352,23 +378,35 @@ async function getD1StoreData(env: any): Promise<{ data: any | null; isEmpty: bo
       }
 
       try {
-        let jsonStr = value;
-        const parsedCheck = JSON.parse(value);
-        if (parsedCheck && parsedCheck.__d1Chunked === true && Number(parsedCheck.count) > 0) {
-          const parts: string[] = [];
-          let complete = true;
-          for (let i = 0; i < Number(parsedCheck.count); i++) {
-            const slice = rowMap.get(`${key}::chunk::${i}`);
-            if (typeof slice !== 'string') {
-              complete = false;
-              break;
+        let record: any = null;
+        if (value.startsWith('{"__d1Chunked":true')) {
+          const parsedMeta = JSON.parse(value);
+          const count = Number(parsedMeta?.count || 0);
+          if (count > 0) {
+            const parts: string[] = [];
+            let complete = true;
+            for (let i = 0; i < count; i++) {
+              const chunkKey = `${key}::chunk::${i}`;
+              let slice = rowMap.get(chunkKey);
+              if (typeof slice !== 'string' && sinceIso) {
+                const chunkRow: any = await db
+                  .prepare('SELECT value FROM cinema_xxi_sync_kv WHERE key = ?')
+                  .bind(chunkKey)
+                  .first();
+                slice = typeof chunkRow?.value === 'string' ? chunkRow.value : undefined;
+              }
+              if (typeof slice !== 'string') {
+                complete = false;
+                break;
+              }
+              parts.push(slice);
             }
-            parts.push(slice);
+            if (!complete) continue;
+            record = JSON.parse(parts.join(''));
           }
-          if (!complete) continue;
-          jsonStr = parts.join('');
+        } else {
+          record = JSON.parse(value);
         }
-        const record = JSON.parse(jsonStr);
         if (record && typeof record === 'object') {
           (result as any)[table][id] = record;
         }
@@ -377,9 +415,9 @@ async function getD1StoreData(env: any): Promise<{ data: any | null; isEmpty: bo
       }
     }
 
-    return { data: result, isEmpty: false };
+    return { data: result, isEmpty: false, maxUpdatedAt };
   } catch {
-    return { data: null, isEmpty: false };
+    return { data: null, isEmpty: false, maxUpdatedAt: sinceIso || '' };
   }
 }
 
@@ -439,11 +477,59 @@ function collectAllStoreEntries(store: SyncStoreData): DirtyD1Entry[] {
 async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncStoreData> {
   const store = g.__CINEMA_XXI_EDGE_STORE__;
   const now = Date.now();
-  if (store.hydrated && !forceRefresh && now - (store.lastHydratedAt || 0) < 15000) {
+  const hasD1 = Boolean(env?.DB || env?.SYNC_DB);
+
+  if (store.hydrated && !forceRefresh && now - (store.lastHydratedAt || 0) < 12000) {
     return store;
   }
 
-  // 1. Zero-Config Cloudflare Edge Cache API (fastest local colocation cache, unlimited free)
+  // 1. When Cloudflare D1 is bound, use D1 full hydration on cold start and fast incremental delta queries on warm isolates
+  if (hasD1) {
+    const canIncremental = Boolean(store.hydrated && !forceRefresh && store.lastD1Watermark);
+    const sinceIso = canIncremental
+      ? new Date(Math.max(0, Date.parse(store.lastD1Watermark) - 5000)).toISOString()
+      : undefined;
+    const { data: d1Raw, isEmpty, maxUpdatedAt } = await getD1StoreData(env, sinceIso);
+    if (d1Raw && typeof d1Raw === 'object') {
+      mergeStoreTables(store, d1Raw);
+      if (maxUpdatedAt) {
+        store.lastD1Watermark = maxUpdatedAt;
+      }
+      store.lastD1HydratedAt = now;
+    } else if (isEmpty) {
+      // Fallback: check Edge Cache if D1 is brand new/empty
+      try {
+        const cache = (globalThis as any).caches?.default;
+        if (cache) {
+          const cachedResp = await cache.match(EDGE_CACHE_URL);
+          if (cachedResp) {
+            const raw = await cachedResp.json();
+            if (raw && typeof raw === 'object') {
+              mergeStoreTables(store, raw);
+            }
+          }
+        }
+      } catch {
+        // ignore cache error
+      }
+      const warmEntries = collectAllStoreEntries(store);
+      if (warmEntries.length > 0 && !g.__CINEMA_XXI_D1_BACKFILL__) {
+        g.__CINEMA_XXI_D1_BACKFILL__ = true;
+        await putD1Entries(env, warmEntries);
+      }
+      store.lastD1Watermark = new Date(now).toISOString();
+      store.lastD1HydratedAt = now;
+    } else if (!store.lastD1Watermark) {
+      store.lastD1Watermark = new Date(now).toISOString();
+      store.lastD1HydratedAt = now;
+    }
+
+    store.hydrated = true;
+    store.lastHydratedAt = Date.now();
+    return store;
+  }
+
+  // 2. Fallback when D1 is NOT bound: Cloudflare Edge Cache API + Optional SYNC_KV
   let loadedFromCache = false;
   try {
     const cache = (globalThis as any).caches?.default;
@@ -461,26 +547,6 @@ async function getHydratedStore(env: any, forceRefresh = false): Promise<SyncSto
     // ignore cache error
   }
 
-  // 2. Optional Cloudflare D1 Binding (DB / SYNC_DB - 5M free reads/day, 100k free writes/day, chunked <400KB/row)
-  if (
-    (env?.DB || env?.SYNC_DB) &&
-    (!store.hydrated || !loadedFromCache || now - (store.lastD1HydratedAt || 0) > 60000)
-  ) {
-    const { data: d1Raw, isEmpty } = await getD1StoreData(env);
-    if (d1Raw && typeof d1Raw === 'object') {
-      mergeStoreTables(store, d1Raw);
-      store.lastD1HydratedAt = now;
-    } else if (isEmpty) {
-      const warmEntries = collectAllStoreEntries(store);
-      if (warmEntries.length > 0 && !g.__CINEMA_XXI_D1_BACKFILL__) {
-        g.__CINEMA_XXI_D1_BACKFILL__ = true;
-        await putD1Entries(env, warmEntries);
-      }
-      store.lastD1HydratedAt = now;
-    }
-  }
-
-  // 3. Optional Cloudflare KV Binding (SYNC_KV) - only on cold start or every 60s to save Worker CPU & KV reads
   if (
     env &&
     env.SYNC_KV &&
@@ -510,41 +576,51 @@ async function persistEdgeStore(
   dirtyEntries?: DirtyD1Entry[]
 ): Promise<void> {
   const saveTask = async () => {
+    const hasD1 = Boolean(env?.DB || env?.SYNC_DB);
+    if (hasD1) {
+      const entriesToSave =
+        dirtyEntries && dirtyEntries.length > 0 ? dirtyEntries : collectAllStoreEntries(store);
+      await putD1Entries(env, entriesToSave);
+      g.__CINEMA_XXI_EDGE_STORE__.lastD1Watermark = new Date().toISOString();
+    }
+
+    // Throttle expensive full-store JSON.stringify for Edge Cache / KV when D1 is already bound
+    const now = Date.now();
+    const shouldWriteEdgeSnapshot =
+      !hasD1 || now - (g.__CINEMA_XXI_EDGE_STORE__.lastEdgeCachePersistAt || 0) >= 180000;
+    const shouldWriteKv =
+      Boolean(env && env.SYNC_KV && typeof env.SYNC_KV.put === 'function') &&
+      now - (g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt || 0) >= 90000;
+
+    if (!shouldWriteEdgeSnapshot && !shouldWriteKv) {
+      return;
+    }
+
     const payload = JSON.stringify({
       cinema_sales: store.cinema_sales,
       cinema_occupancy: store.cinema_occupancy,
       cinema_config: store.cinema_config,
     });
 
-    try {
-      const cache = (globalThis as any).caches?.default;
-      if (cache) {
-        const resp = new Response(payload, {
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=2592000',
-          },
-        });
-        await cache.put(EDGE_CACHE_URL, resp);
+    if (shouldWriteEdgeSnapshot) {
+      g.__CINEMA_XXI_EDGE_STORE__.lastEdgeCachePersistAt = now;
+      try {
+        const cache = (globalThis as any).caches?.default;
+        if (cache) {
+          const resp = new Response(payload, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=2592000',
+            },
+          });
+          await cache.put(EDGE_CACHE_URL, resp);
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
-    if (env?.DB || env?.SYNC_DB) {
-      const entriesToSave =
-        dirtyEntries && dirtyEntries.length > 0 ? dirtyEntries : collectAllStoreEntries(store);
-      await putD1Entries(env, entriesToSave);
-    }
-
-    // Throttle KV writes to max 1 per 90s per isolate so Cloudflare Free KV (1,000 writes/day) never overflows
-    const now = Date.now();
-    if (
-      env &&
-      env.SYNC_KV &&
-      typeof env.SYNC_KV.put === 'function' &&
-      now - (g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt || 0) >= 90000
-    ) {
+    if (shouldWriteKv) {
       g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt = now;
       try {
         await env.SYNC_KV.put('CINEMA_XXI_STORE', payload);
@@ -842,9 +918,24 @@ export default {
               targetTable[id] = smartMergeSalesRow(existing, normalized);
               markDirty('cinema_sales', id, targetTable[id]);
 
-              // Atomic Server-Side Cross-Merge: Whenever _DELTA__ is saved, immediately merge into Master row as well
-              // so no show is ever lost even if the client browser closes immediately or only sends a 2KB delta!
-              if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || id.startsWith('__INSP_DATE_')) {
+              // Atomic Server-Side Cross-Merge:
+              // - __INSP_DATE_* merges into _DELTA__ (~lightweight) so awaited cleaner submits never burn CPU on the huge Master row.
+              // - __SYSTEM_SYNC_INSPECTIONS_DELTA__ merges into Master archive.
+              if (id.startsWith('__INSP_DATE_')) {
+                const deltaId = '__SYSTEM_SYNC_INSPECTIONS_DELTA__';
+                const deltaExisting = targetTable[deltaId] || {
+                  id: deltaId,
+                  outlet_id: '__SYSTEM_SYNC__',
+                  date: '2026-01-01',
+                  shows: [],
+                  updated_at: normalized.updated_at,
+                };
+                targetTable[deltaId] = smartMergeSalesRow(deltaExisting, {
+                  ...normalized,
+                  id: deltaId,
+                });
+                markDirty('cinema_sales', deltaId, targetTable[deltaId]);
+              } else if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
                 const masterId = '__SYSTEM_SYNC_INSPECTIONS__';
                 const masterExisting = targetTable[masterId] || {
                   id: masterId,
