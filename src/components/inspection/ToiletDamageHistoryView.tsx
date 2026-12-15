@@ -5,7 +5,7 @@ import {
   ToiletDamageHistoryRecord,
   User,
 } from '../../types';
-import { StorageService } from '../../lib/storage';
+import { StorageService, normalizeToiletBrandName } from '../../lib/storage';
 import { CHECKLIST_ITEMS } from '../../lib/constants';
 import {
   APAR_EXTRA_OUTLETS,
@@ -331,7 +331,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
   const availableBrands = useMemo(() => {
     const set = new Set<string>();
     scopedRecords.forEach((r) => {
-      const b = typeof r.brand === 'string' ? r.brand.trim() : '';
+      const b = normalizeToiletBrandName(r.brand);
       if (b) set.add(b);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
@@ -486,7 +486,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
       if (rec.status === 'OPEN') itemCur.openCount += 1;
       itemMap.set(ik, itemCur);
 
-      const cleanBrand = typeof rec.brand === 'string' ? rec.brand.trim() : '';
+      const cleanBrand = normalizeToiletBrandName(rec.brand);
       if (cleanBrand) {
         const bCur = brandMap.get(cleanBrand) || {
           brand: cleanBrand,
@@ -549,7 +549,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
 
   const filteredRecords = useMemo(() => {
     const matched = contextScopedRecords.filter((rec) => {
-      const bStr = typeof rec.brand === 'string' ? rec.brand.trim() : '';
+      const bStr = normalizeToiletBrandName(rec.brand);
       if (statusFilter !== 'all' && rec.status !== statusFilter) return false;
       if (itemFilter && String(rec.itemKey) !== itemFilter) return false;
       if (brandFilter === '__no_brand__') {
@@ -623,7 +623,7 @@ export const ToiletDamageHistoryView: React.FC<ToiletDamageHistoryViewProps> = (
       const outletName = String(outletObj?.name || rec.outletName || rec.outletId || '');
       const areaName =
         (outletObj?.areaId && areaNameById.get(outletObj.areaId)) || 'Belum Masuk Area';
-      const brandClean = typeof rec.brand === 'string' ? rec.brand.trim() : '';
+      const brandClean = normalizeToiletBrandName(rec.brand);
       const itemKeyStr = String(rec.itemKey || '');
       const itemLabelStr = String(rec.itemLabel || itemKeyStr || '-');
       const recStartDate = String(rec.startDate || '');

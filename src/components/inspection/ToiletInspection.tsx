@@ -89,6 +89,8 @@ interface ToiletInspectionProps {
   selectedDate: string;
   onDateChange: (date: string) => void;
   initialMode?: 'dashboard' | 'form' | 'assets';
+  onNavigateToForm?: () => void;
+  onNavigateToDashboard?: () => void;
 }
 
 const getChecklistIcon = (key: string) => {
@@ -186,6 +188,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   selectedDate,
   onDateChange,
   initialMode = 'form',
+  onNavigateToForm,
+  onNavigateToDashboard,
 }) => {
   const [viewMode, setViewMode] = useState<'dashboard' | 'form' | 'assets'>(initialMode);
   useEffect(() => {
@@ -1833,24 +1837,84 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     );
   }, [reportsWithR]);
 
+  // Terapkan target outlet/show/toiletType saat masuk dari tombol Lihat / Isi di Dashboard Higienitas
+  useEffect(() => {
+    if (initialMode !== 'form') return;
+    try {
+      const raw = sessionStorage.getItem('cinema_xxi_inspection_form_jump');
+      if (!raw) return;
+      sessionStorage.removeItem('cinema_xxi_inspection_form_jump');
+      const parsed = JSON.parse(raw);
+      const jumpOutletId = parsed?.outletId ? resolveMigratedOutletId(String(parsed.outletId)) : '';
+      const jumpToiletType: 'Pria' | 'Wanita' =
+        parsed?.toiletType === 'Wanita' ? 'Wanita' : 'Pria';
+      const jumpPreferredShow =
+        parsed?.preferredShow !== undefined && parsed?.preferredShow !== null
+          ? Number(parsed.preferredShow)
+          : undefined;
+      if (!jumpOutletId) return;
+
+      if (!formFilteredOutlets.some((o) => resolveMigratedOutletId(o.id) === jumpOutletId)) {
+        setFormAreaFilter('');
+      }
+      setFormOutletId(jumpOutletId);
+      setFormToiletType(jumpToiletType);
+      const firstIncomplete = getFirstIncompleteShow(jumpOutletId, jumpToiletType);
+      const targetShow =
+        jumpPreferredShow && isShowUnlocked(jumpPreferredShow, jumpOutletId, jumpToiletType)
+          ? jumpPreferredShow
+          : firstIncomplete;
+      if (jumpPreferredShow && isShowCompleted(targetShow, jumpOutletId, jumpToiletType)) {
+        manualShowRef.current = `${jumpOutletId}|${selectedDate}|${jumpToiletType}|${targetShow}`;
+      } else {
+        manualShowRef.current = null;
+      }
+      setFormShowNumber(targetShow);
+      setErrorMessage('');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // ignore invalid jump payload
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMode]);
+
   // Function to navigate directly to form with selected outlet (automatically picks valid sequential show)
   const handleDirectInspect = (
     outletId: string,
     preferredShow?: number,
     toiletType: 'Pria' | 'Wanita' = formToiletType
   ) => {
-    if (!formFilteredOutlets.some((o) => o.id === outletId)) {
+    const normOutletId = resolveMigratedOutletId(outletId);
+    if (onNavigateToForm && viewMode !== 'form') {
+      try {
+        sessionStorage.setItem(
+          'cinema_xxi_inspection_form_jump',
+          JSON.stringify({
+            outletId: normOutletId,
+            preferredShow,
+            toiletType,
+          })
+        );
+      } catch {
+        // ignore storage error
+      }
+      onNavigateToForm();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (!formFilteredOutlets.some((o) => resolveMigratedOutletId(o.id) === normOutletId)) {
       setFormAreaFilter('');
     }
-    setFormOutletId(outletId);
+    setFormOutletId(normOutletId);
     setFormToiletType(toiletType);
-    const firstIncomplete = getFirstIncompleteShow(outletId, toiletType);
+    const firstIncomplete = getFirstIncompleteShow(normOutletId, toiletType);
     const targetShow =
-      preferredShow && isShowUnlocked(preferredShow, outletId, toiletType)
+      preferredShow && isShowUnlocked(preferredShow, normOutletId, toiletType)
         ? preferredShow
         : firstIncomplete;
-    if (preferredShow && isShowCompleted(targetShow, outletId, toiletType)) {
-      manualShowRef.current = `${outletId}|${selectedDate}|${toiletType}|${targetShow}`;
+    if (preferredShow && isShowCompleted(targetShow, normOutletId, toiletType)) {
+      manualShowRef.current = `${normOutletId}|${selectedDate}|${toiletType}|${targetShow}`;
     } else {
       manualShowRef.current = null;
     }
@@ -2990,7 +3054,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               <div className="flex items-center justify-between pt-4 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setViewMode('dashboard')}
+                  onClick={() => {
+                    if (onNavigateToDashboard) {
+                      onNavigateToDashboard();
+                    } else {
+                      setViewMode('dashboard');
+                    }
+                  }}
                   className="px-5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition cursor-pointer"
                 >
                   Lihat Hasil Laporan

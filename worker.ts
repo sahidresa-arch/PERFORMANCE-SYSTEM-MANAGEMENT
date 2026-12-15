@@ -163,8 +163,20 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
           rowId === '__SYSTEM_SYNC_EMPLOYEES__'
             ? item.updatedAt
             : item.updatedAt || incomingRow.updated_at;
+        const normalizedItem =
+          rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__' &&
+          item &&
+          typeof item.brand === 'string' &&
+          item.brand.trim().toUpperCase() === 'INA'
+            ? { ...item, brand: 'INAX' }
+            : item;
         if (!prev || isNewerOrEqualIso(incomingTs, prev.updatedAt)) {
-          mergedMap.set(key, isInspectionRow ? { ...item, id: key, showNumber: Number(item.showNumber) || 1 } : item);
+          mergedMap.set(
+            key,
+            isInspectionRow
+              ? { ...normalizedItem, id: key, showNumber: Number(normalizedItem.showNumber) || 1 }
+              : normalizedItem
+          );
         }
       }
     }

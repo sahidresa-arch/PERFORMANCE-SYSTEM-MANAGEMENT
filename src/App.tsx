@@ -532,6 +532,8 @@ export default function App() {
                   selectedDate={selectedDate}
                   onDateChange={setSelectedDate}
                   initialMode="dashboard"
+                  onNavigateToForm={() => handleMenuChange('inspection_form')}
+                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
                 />
               )}
 
@@ -541,6 +543,8 @@ export default function App() {
                   selectedDate={selectedDate}
                   onDateChange={setSelectedDate}
                   initialMode="form"
+                  onNavigateToForm={() => handleMenuChange('inspection_form')}
+                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
                 />
               )}
 
@@ -550,6 +554,8 @@ export default function App() {
                   selectedDate={selectedDate}
                   onDateChange={setSelectedDate}
                   initialMode="assets"
+                  onNavigateToForm={() => handleMenuChange('inspection_form')}
+                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
                 />
               )}
 

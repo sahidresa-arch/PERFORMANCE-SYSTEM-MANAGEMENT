@@ -653,6 +653,47 @@ export const KNOWN_FILM_GENRES: {
   'HIT & RUN': 'Action',
 };
 
+export function normalizeToiletBrandName(raw: unknown): string {
+  const cleaned =
+    typeof raw === 'string'
+      ? raw.trim()
+      : typeof raw === 'number' || typeof raw === 'boolean'
+      ? String(raw).trim()
+      : '';
+  if (!cleaned) return '';
+  const upper = cleaned.toUpperCase();
+  if (upper === 'INA' || upper === 'INAX') return 'INAX';
+  if (upper === 'TOTO') return 'TOTO';
+  if (upper === 'AMSTAD' || upper === 'AMERICAN STANDARD' || upper === 'AMERIKAN STANDARD') {
+    return 'American Standard';
+  }
+  if (upper === 'SAN-EI' || upper === 'SANEI') return 'San-Ei';
+  if (upper === 'GERMANY BRILLIANT') return 'Germany Brilliant';
+  return cleaned;
+}
+
+function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAssetSideData | undefined {
+  if (!side) return side;
+  const normCat = (cat?: ToiletAssetCategoryData): ToiletAssetCategoryData | undefined => {
+    if (!cat || !Array.isArray(cat.items)) return cat;
+    return {
+      ...cat,
+      items: cat.items.map((it) => ({
+        ...it,
+        brand: normalizeToiletBrandName(it?.brand),
+      })),
+    };
+  };
+  return {
+    ...side,
+    closet: normCat(side.closet) || side.closet,
+    urinoir: normCat(side.urinoir) || side.urinoir,
+    wastafel: normCat(side.wastafel) || side.wastafel,
+    kran: normCat(side.kran),
+    bidet: normCat(side.bidet),
+  };
+}
+
 // Initialize clean data structures
 // Semua fitur (sales, baking, okupansi, card inspection) murni orisinal tanpa data dummy palsu.
 
@@ -5576,16 +5617,20 @@ export const StorageService = {
             ...rec,
             id: normId,
             outletId: normId,
+            pria: normalizeToiletAssetSideBrands(rec.pria),
+            wanita: normalizeToiletAssetSideBrands(rec.wanita),
           });
         } else {
-          const nextPria =
+          const nextPria = normalizeToiletAssetSideBrands(
             rec.pria && (!existing.pria || (rec.pria.updatedAt || '') >= (existing.pria.updatedAt || ''))
               ? rec.pria
-              : existing.pria;
-          const nextWanita =
+              : existing.pria
+          );
+          const nextWanita = normalizeToiletAssetSideBrands(
             rec.wanita && (!existing.wanita || (rec.wanita.updatedAt || '') >= (existing.wanita.updatedAt || ''))
               ? rec.wanita
-              : existing.wanita;
+              : existing.wanita
+          );
           const latestTs =
             (rec.updatedAt || '') >= (existing.updatedAt || '')
               ? rec.updatedAt
@@ -5640,7 +5685,7 @@ export const StorageService = {
       const items = (Array.isArray(cat.items) ? cat.items : [])
         .map((item, idx) => ({
           id: item.id || `item_${idx}_${Date.now()}`,
-          brand: String(item.brand || '').trim(),
+          brand: normalizeToiletBrandName(item.brand),
           count: Math.max(0, Math.round(Number(item.count) || 0)),
           ...(item.variant ? { variant: String(item.variant).trim().toUpperCase() } : {}),
         }))
@@ -5769,7 +5814,7 @@ export const StorageService = {
         const startDateStr = toSafeStr(rec.startDate) || toSafeStr(rec.lastDamagedDate);
         const lastDamagedDateStr = toSafeStr(rec.lastDamagedDate) || startDateStr;
         const fixedDateStr = toSafeStr(rec.fixedDate) || undefined;
-        const rawBrand = toSafeStr(rec.brand).trim();
+        const rawBrand = normalizeToiletBrandName(rec.brand);
         const rawOutletName = toSafeStr(rec.outletName).trim();
         const rawItemLabel = toSafeStr(rec.itemLabel).trim();
         const fallbackLabel =
@@ -5831,9 +5876,11 @@ export const StorageService = {
     records.forEach((rec) => {
       if (!rec || !rec.id || !rec.outletId || !rec.itemKey) return;
       const normOutletId = resolveMigratedOutletId(rec.outletId);
+      const normalizedBrand = normalizeToiletBrandName(rec.brand);
       const normalized: ToiletDamageHistoryRecord = {
         ...rec,
         outletId: normOutletId,
+        brand: normalizedBrand || undefined,
         status: rec.status === 'FIXED' ? 'FIXED' : 'OPEN',
         toiletType: rec.toiletType === 'Wanita' ? 'Wanita' : 'Pria',
         startShow: Number(rec.startShow) || 1,

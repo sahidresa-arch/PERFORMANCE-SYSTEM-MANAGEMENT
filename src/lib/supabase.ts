@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { StorageService } from './storage';
+import { StorageService, normalizeToiletBrandName } from './storage';
 import {
   Area,
   Outlet,
@@ -5371,10 +5371,12 @@ function mergeToiletDamageHistoryPayload(
     const sig = `${normOutletId}_${toiletType}_${String(raw.itemKey)}_${String(raw.startDate || '')}`;
     if (deletedSet.has(String(raw.id)) || deletedSet.has(sig)) return;
 
+    const normalizedBrand = normalizeToiletBrandName(raw.brand);
     const normalized: ToiletDamageHistoryRecord = {
       ...raw,
       id: String(raw.id),
       outletId: normOutletId,
+      brand: normalizedBrand || undefined,
       status: raw.status === 'FIXED' ? 'FIXED' : 'OPEN',
       toiletType,
       startShow: Number(raw.startShow) || 1,

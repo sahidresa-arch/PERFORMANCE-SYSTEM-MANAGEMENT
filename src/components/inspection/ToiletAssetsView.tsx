@@ -6,7 +6,7 @@ import {
   ToiletAssetRecord,
   ToiletAssetSideData,
 } from '../../types';
-import { StorageService } from '../../lib/storage';
+import { StorageService, normalizeToiletBrandName } from '../../lib/storage';
 import { resolveMigratedOutletId } from '../../lib/data/aparExtraOutlets';
 import {
   Bath,
@@ -56,8 +56,10 @@ const hasBidetVariant = (
 const formatCategoryBrandsText = (cat?: ToiletAssetCategoryData): string => {
   if (!cat) return '-';
   if (cat.none || !Array.isArray(cat.items) || cat.items.length === 0) return '-';
-  if (cat.items.length === 1) return cat.items[0].brand || '-';
-  return cat.items.map((it) => `${it.brand} (${it.count})`).join(', ');
+  if (cat.items.length === 1) return normalizeToiletBrandName(cat.items[0].brand) || '-';
+  return cat.items
+    .map((it) => `${normalizeToiletBrandName(it.brand)} (${it.count})`)
+    .join(', ');
 };
 
 const formatBidetTypesText = (cat?: ToiletAssetCategoryData): string => {
@@ -545,7 +547,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             <span className="text-xs font-medium text-slate-400">-</span>
           ) : cat!.items.length === 1 ? (
             <span className="text-[11px] font-bold text-slate-800 uppercase">
-              {cat!.items[0].brand}
+              {normalizeToiletBrandName(cat!.items[0].brand)}
             </span>
           ) : (
             <div className="space-y-0.5 leading-tight">
@@ -554,7 +556,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
                   key={item.id || `${item.brand}_${item.count}`}
                   className="text-[11px] font-bold text-slate-800 uppercase whitespace-nowrap"
                 >
-                  {item.brand}{' '}
+                  {normalizeToiletBrandName(item.brand)}{' '}
                   <span className="text-slate-500 font-semibold tabular-nums">({item.count})</span>
                 </div>
               ))}
