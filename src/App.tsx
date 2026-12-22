@@ -104,6 +104,14 @@ function getDefaultMenuForRole(user?: User | null): string {
   ) {
     if (user.allowedMenuGroups.includes('inspection')) return 'inspection_dashboard';
     if (user.allowedMenuGroups.includes('maintenance')) return 'maintenance_kursi';
+    if (user.allowedMenuGroups.includes('sales')) return 'sales_performance';
+    if (user.allowedMenuGroups.includes('sdm')) return 'sdm_input';
+    if (user.allowedMenuGroups.includes('occupancy')) return 'occupancy_rekap';
+    if (user.allowedMenuGroups.includes('accounting')) return 'accounting_bopo';
+    if (user.allowedMenuGroups.includes('hc')) return 'hc_employees';
+    if (user.allowedMenuGroups.includes('lost_and_found')) return 'lost_and_found';
+    if (user.allowedMenuGroups.includes('google_review')) return 'google_review';
+    if (user.allowedMenuGroups.includes('admin')) return 'admin_users_outlets';
   }
   return 'dashboard';
 }
@@ -282,13 +290,15 @@ export default function App() {
     let cancelled = false;
     const isOutletScoped =
       currentUser?.role === 'manager' || currentUser?.role === 'cleaner';
-    import('./lib/supabase').then((m) => {
-      if (cancelled) return;
-      cleanupSupabase = m.setupSupabaseRealtimeSync({
-        outletId: currentUser?.outletId,
-        isOutletScoped,
-      });
-    });
+    import('./lib/supabase')
+      .then((m) => {
+        if (cancelled) return;
+        cleanupSupabase = m.setupSupabaseRealtimeSync({
+          outletId: currentUser?.outletId,
+          isOutletScoped,
+        });
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;

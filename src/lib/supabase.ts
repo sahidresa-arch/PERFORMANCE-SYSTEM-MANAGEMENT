@@ -1,5 +1,11 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { StorageService, normalizeToiletBrandName } from './storage';
+import {
+  StorageService,
+  normalizeToiletBrandName,
+  safeGetLocalStorageItem,
+  safeSetLocalStorageItem,
+  safeRemoveLocalStorageItem,
+} from './storage';
 import {
   Area,
   Outlet,
@@ -210,7 +216,7 @@ const WORKER_429_UNTIL_KEY = 'cinema_xxi_worker_429_until_v1';
 let supabaseBillingBlockedUntil = (() => {
   if (typeof window === 'undefined') return 0;
   try {
-    return Number(localStorage.getItem(SUPA_BLOCKED_UNTIL_KEY) || 0) || 0;
+    return Number(safeGetLocalStorageItem(SUPA_BLOCKED_UNTIL_KEY) || 0) || 0;
   } catch {
     return 0;
   }
@@ -218,7 +224,7 @@ let supabaseBillingBlockedUntil = (() => {
 let workerGlobalRateLimitUntil = (() => {
   if (typeof window === 'undefined') return 0;
   try {
-    return Number(localStorage.getItem(WORKER_429_UNTIL_KEY) || 0) || 0;
+    return Number(safeGetLocalStorageItem(WORKER_429_UNTIL_KEY) || 0) || 0;
   } catch {
     return 0;
   }
@@ -245,11 +251,7 @@ export function shouldSkipSupabaseCloud(): boolean {
 export function clearSupabaseBillingBlock(): void {
   supabaseBillingBlockedUntil = 0;
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(SUPA_BLOCKED_UNTIL_KEY);
-    } catch {
-      // ignore
-    }
+    safeRemoveLocalStorageItem(SUPA_BLOCKED_UNTIL_KEY);
   }
 }
 
@@ -257,11 +259,7 @@ function markSupabaseBillingRestricted(): void {
   // Block Supabase retries for 6 hours when HTTP 402 / egress quota hits so app never stalls on cloud egress
   supabaseBillingBlockedUntil = Date.now() + 6 * 60 * 60 * 1000;
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(SUPA_BLOCKED_UNTIL_KEY, String(supabaseBillingBlockedUntil));
-    } catch {
-      // ignore
-    }
+    safeSetLocalStorageItem(SUPA_BLOCKED_UNTIL_KEY, String(supabaseBillingBlockedUntil));
     try {
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-supabase-quota', {
@@ -289,11 +287,7 @@ function markWorkerRateLimited(origin?: string): void {
     workerEndpointBackoffUntil.set(origin, until);
   }
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(WORKER_429_UNTIL_KEY, String(until));
-    } catch {
-      // ignore
-    }
+    safeSetLocalStorageItem(WORKER_429_UNTIL_KEY, String(until));
     try {
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-worker-ratelimit', { detail: { limited: true, until } })
@@ -309,11 +303,7 @@ export function clearWorkerRateLimit(): void {
   workerGlobalRateLimitUntil = 0;
   workerEndpointBackoffUntil.clear();
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(WORKER_429_UNTIL_KEY);
-    } catch {
-      // ignore
-    }
+    safeRemoveLocalStorageItem(WORKER_429_UNTIL_KEY);
     try {
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-worker-ratelimit', { detail: { limited: false, until: 0 } })
@@ -358,26 +348,18 @@ function isExpressBridgeHost(hostname?: string): boolean {
 
 function getWorkerSyncEndpoints(
   action: 'query' | 'upsert' | 'status',
-  isSeedMode = false
+  _isSeedMode = false
 ): string[] {
   const endpoints = [`/api/sync/${action}`];
-  const now = Date.now();
-  const pushIfHealthy = (origin: string) => {
-    if (now >= (workerEndpointBackoffUntil.get(origin) || 0)) {
-      endpoints.push(`${origin}/api/sync/${action}`);
-    }
-  };
-  if (typeof window !== 'undefined') {
-    const host = window.location?.hostname || '';
-    if (!isExpressBridgeHost(host)) {
-      // Single same-origin Worker request only (workers.dev, pages.dev, and Custom Domains)
-      return endpoints;
-    } else if (!isSeedMode) {
-      // On AI Studio / localhost, bridge to primary Worker only (halves cross-origin Worker requests)
-      pushIfHealthy(LIVE_WORKER_ORIGINS[0]);
-    }
-  }
+  // Always use the single same-origin endpoint first to halve request bursts
+  // (especially on AI Studio preview where Express already bridges to live workers).
+  // callInternalSyncQuery / sendInternalSyncUpsertDirect fall back to LIVE_WORKER_ORIGINS[0] only if primary fails.
   return endpoints;
+}
+
+function isPreviewBridgeHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  return isExpressBridgeHost(window.location?.hostname || '');
 }
 
 function mergeSyncRowObjects(rowA: any, rowB: any): any {
@@ -1237,8 +1219,9 @@ export async function testSupabaseConnection(
 const SYNC_TS_STORAGE_KEY = 'cinema_xxi_sync_timestamps_v5';
 const lastSeenSyncTimestamps: Record<string, string> = (() => {
   try {
-    const raw = localStorage.getItem(SYNC_TS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const raw = safeGetLocalStorageItem(SYNC_TS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -1252,11 +1235,7 @@ function recordSyncTimestamp(rowId: string, updatedAt: string, isLocalWrite = fa
   if (isLocalWrite) {
     lastLocalWriteTimeByRow[rowId] = Date.now();
   }
-  try {
-    localStorage.setItem(SYNC_TS_STORAGE_KEY, JSON.stringify(lastSeenSyncTimestamps));
-  } catch {
-    // ignore
-  }
+  safeSetLocalStorageItem(SYNC_TS_STORAGE_KEY, JSON.stringify(lastSeenSyncTimestamps));
 }
 
 function isEchoFromOwnWrite(rowId: string, incomingUpdatedAt?: string): boolean {
@@ -1926,20 +1905,17 @@ export async function mergeRemoteOccupancyToLocal(
 
       const key1 = `cinema_xxi_occupancy_records_${outletId}_${date}`;
       const key2 = `cinema_xxi_occupancy_${outletId}_${date}`;
-      const existingRaw = localStorage.getItem(key1) || localStorage.getItem(key2);
+      const existingRaw = safeGetLocalStorageItem(key1) || safeGetLocalStorageItem(key2);
       const newRaw = JSON.stringify(rows);
       if (existingRaw !== newRaw) {
-        try {
-          localStorage.setItem(key1, newRaw);
-          localStorage.setItem(key2, newRaw);
-        } catch {
-          // Jangan hapus cinema_xxi_daily_sales saat kuota penuh — cache in-memory & IndexedDB tetap menyimpan
-        }
+        safeSetLocalStorageItem(key1, newRaw);
+        safeSetLocalStorageItem(key2, newRaw);
         if (!manLoaded) {
           manLoaded = true;
           try {
-            const manRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
-            man = manRaw ? JSON.parse(manRaw) : {};
+            const manRaw = safeGetLocalStorageItem('cinema_xxi_occupancy_manifest');
+            const parsedMan = manRaw ? JSON.parse(manRaw) : {};
+            man = parsedMan && typeof parsedMan === 'object' && !Array.isArray(parsedMan) ? parsedMan : {};
           } catch {
             man = {};
           }
@@ -1964,11 +1940,7 @@ export async function mergeRemoteOccupancyToLocal(
 
   if (updated) {
     if (man) {
-      try {
-        localStorage.setItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
-      } catch {
-        // ignore
-      }
+      safeSetLocalStorageItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
     }
     if (movieSyncBatch.length > 0) {
       StorageService.syncOccupancyBatchToMovieHistory(movieSyncBatch, true);
@@ -2102,6 +2074,15 @@ export async function syncInspectionToSupabaseDetailed(
 
     // 1. PRIORITAS UTAMA: Kirim row atomik ~2KB Per-Outlet-Per-Date secara terpisah
     // agar tidak ikut gagal/timeout jika _DELTA__ besar saat sinyal 4G di toilet lemah.
+    const perShowBackupRowId = `__INSP_DATE_${normalizedRecord.date}__SHOW_${normalizedRecord.outletId}__${Number(normalizedRecord.showNumber)}_${normalizedRecord.type}`;
+    const perShowBackupRow = {
+      id: perShowBackupRowId,
+      outlet_id: normalizedRecord.outletId,
+      date: normalizedRecord.date,
+      shows: [normalizedRecord] as any,
+      updated_at: nowIso,
+    };
+
     const perDateUpsertRes: any = await client.from('cinema_sales').upsert(
       [
         {
@@ -2111,9 +2092,23 @@ export async function syncInspectionToSupabaseDetailed(
           shows: lightweightDeltaPayload as any,
           updated_at: nowIso,
         },
+        perShowBackupRow,
       ],
       { onConflict: 'id' }
     );
+
+    // 1b. Cloud Mirror Fan-out: Pastikan backup per-show juga terkirim ke seluruh Worker cadangan (v1 & v2)
+    // agar Admin tetap bisa menarik data jika HP cleaner terhubung ke node/domain berbeda.
+    void broadcastPerShowBackupToCloudNodes([
+      {
+        id: perOutletDateRowId,
+        outlet_id: normalizedRecord.outletId,
+        date: normalizedRecord.date,
+        shows: lightweightDeltaPayload,
+        updated_at: nowIso,
+      },
+      perShowBackupRow,
+    ]);
 
     const workerSynced = Boolean(perDateUpsertRes?.workerSynced);
     const cloudSynced = Boolean(perDateUpsertRes?.cloudSynced);
@@ -2319,6 +2314,13 @@ export async function flushPendingInspectionSyncs(): Promise<{
         for (const item of itemsWithTs) {
           coveredIds.push(item.id);
           flatPayload.push(item as ToiletInspectionRecord);
+          perDateOutletRows.push({
+            id: `__INSP_DATE_${item.date}__SHOW_${item.outletId}__${Number(item.showNumber)}_${item.type}`,
+            outlet_id: item.outletId,
+            date: item.date,
+            shows: [item] as any,
+            updated_at: nowIso,
+          });
         }
       }
 
@@ -2335,6 +2337,8 @@ export async function flushPendingInspectionSyncs(): Promise<{
       const perDateRes: any = await client
         .from('cinema_sales')
         .upsert(perDateOutletRows, { onConflict: 'id' });
+
+      void broadcastPerShowBackupToCloudNodes(perDateOutletRows);
 
       const workerSynced = Boolean(perDateRes?.workerSynced);
       const cloudSynced = Boolean(perDateRes?.cloudSynced);
@@ -2644,6 +2648,416 @@ export async function mergeRemoteInspectionsForDateToLocal(date: string): Promis
   return updated;
 }
 
+async function broadcastPerShowBackupToCloudNodes(rows: any[]): Promise<void> {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const targets = new Set<string>();
+  targets.add('/api/sync/upsert');
+  for (const origin of LIVE_WORKER_ORIGINS) {
+    if (origin) targets.add(`${origin}/api/sync/upsert`);
+  }
+  const payload = JSON.stringify({
+    table: 'cinema_sales',
+    records: rows,
+    clientId: DEVICE_CLIENT_ID,
+    returnFull: false,
+  });
+
+  await Promise.allSettled(
+    Array.from(targets).map((url) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => null)
+    )
+  );
+}
+
+export interface CloudRecoveryShowDetail {
+  showNumber: number;
+  type: 'Pria' | 'Wanita';
+  inspectorName: string;
+  time: string;
+  status: string;
+  record: ToiletInspectionRecord;
+}
+
+export interface CloudRecoveryOutletCandidate {
+  outletId: string;
+  recordsToPull: ToiletInspectionRecord[];
+  showsSummary: CloudRecoveryShowDetail[];
+  totalCloudShows: number;
+  missingInDashboardCount: number;
+  sources: string[];
+  latestTime: string;
+  inspectorNames: string[];
+}
+
+export interface CloudRecoveryScanResult {
+  date: string;
+  scannedPendingOutlets: number;
+  checkedSources: string[];
+  candidates: CloudRecoveryOutletCandidate[];
+}
+
+function isInspectionRecordComplete(rec: ToiletInspectionRecord | undefined | null): boolean {
+  if (!rec) return false;
+  if (rec.status === 'Sudah Lapor') return true;
+  const vals = Object.values(rec.checklist || {});
+  return vals.length >= 16 && vals.every((v) => v === 'B' || v === 'K' || v === 'R');
+}
+
+/**
+ * Pemindaian Cloud Selektif (Khusus Admin):
+ * Hanya memeriksa outlet yang statusnya masih Pending / Sebagian di Dashboard Higienitas
+ * pada tanggal terpilih, lintas semua sumber cloud (Server Pusat, Cloud Worker 1 & 2, Supabase).
+ * Outlet yang sudah lengkap tidak ditarik / disentuh.
+ */
+export async function scanPendingOutletsInCloudForDate(
+  date: string,
+  pendingOutletIds: string[],
+  localInspectionsForDate: ToiletInspectionRecord[]
+): Promise<CloudRecoveryScanResult> {
+  const pendingSet = new Set(
+    (pendingOutletIds || [])
+      .map((id) => resolveMigratedOutletId(String(id || '')))
+      .filter(Boolean)
+  );
+
+  if (!date || pendingSet.size === 0) {
+    return {
+      date,
+      scannedPendingOutlets: 0,
+      checkedSources: [],
+      candidates: [],
+    };
+  }
+
+  // Pastikan client Supabase/hybrid terinisialisasi
+  getSupabase();
+
+  const localByCanonicalKey = new Map<string, ToiletInspectionRecord>();
+  for (const loc of localInspectionsForDate || []) {
+    const norm = normalizeInspectionItem(loc);
+    if (!norm || norm.date !== date) continue;
+    const canonOutlet = resolveMigratedOutletId(norm.outletId);
+    const key = `${canonOutlet}-${norm.date}-show${Number(norm.showNumber)}-${norm.type}`;
+    localByCanonicalKey.set(key, { ...norm, outletId: canonOutlet });
+  }
+
+  type CloudCollectorItem = {
+    record: ToiletInspectionRecord;
+    sources: Set<string>;
+  };
+
+  const cloudByCanonicalKey = new Map<string, CloudCollectorItem>();
+  const checkedSourcesSet = new Set<string>();
+
+  const absorbCloudItem = (raw: any, sourceLabel: string) => {
+    const norm = normalizeInspectionItem(raw);
+    if (!norm || norm.date !== date) return;
+    const canonOutlet = resolveMigratedOutletId(norm.outletId);
+    if (!pendingSet.has(canonOutlet)) return; // Selektif: abaikan outlet yang sudah tidak bermasalah
+
+    const canonicalRec: ToiletInspectionRecord = {
+      ...norm,
+      outletId: canonOutlet,
+    };
+    const key = `${canonOutlet}-${canonicalRec.date}-show${Number(canonicalRec.showNumber)}-${canonicalRec.type}`;
+    const existing = cloudByCanonicalKey.get(key);
+    if (!existing) {
+      cloudByCanonicalKey.set(key, {
+        record: canonicalRec,
+        sources: new Set([sourceLabel]),
+      });
+    } else {
+      existing.sources.add(sourceLabel);
+      const exTs = (existing.record as any).updatedAt
+        ? new Date((existing.record as any).updatedAt).getTime()
+        : 0;
+      const nextTs = (canonicalRec as any).updatedAt
+        ? new Date((canonicalRec as any).updatedAt).getTime()
+        : 0;
+      if (nextTs > exTs) {
+        existing.record = canonicalRec;
+      }
+    }
+  };
+
+  const querySyncEndpoint = async (baseUrl: string, label: string) => {
+    const endpoint = baseUrl ? `${baseUrl}/api/sync/query` : '/api/sync/query';
+    try {
+      const [perDateResp, deltaResp] = await Promise.all([
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            table: 'cinema_sales',
+            columns: 'id, shows, updated_at',
+            likeFilter: { col: 'id', pattern: `__INSP_DATE_${date}__%` },
+          }),
+          signal: AbortSignal.timeout(12000),
+        }).catch(() => null),
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            table: 'cinema_sales',
+            columns: 'id, shows, updated_at',
+            eqFilters: [{ col: 'id', val: '__SYSTEM_SYNC_INSPECTIONS_DELTA__' }],
+            singleMode: 'maybeSingle',
+          }),
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => null),
+      ]);
+
+      let anyOk = false;
+      if (perDateResp && perDateResp.ok) {
+        const ct = perDateResp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          anyOk = true;
+          const json: any = await perDateResp.json();
+          const rows = Array.isArray(json?.data) ? json.data : [];
+          for (const row of rows) {
+            if (Array.isArray(row?.shows)) {
+              for (const item of row.shows) {
+                absorbCloudItem(item, label);
+              }
+            }
+          }
+        }
+      }
+
+      if (deltaResp && deltaResp.ok) {
+        const ct = deltaResp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          anyOk = true;
+          const json: any = await deltaResp.json();
+          const shows = Array.isArray(json?.data?.shows) ? json.data.shows : [];
+          for (const item of shows) {
+            absorbCloudItem(item, label);
+          }
+        }
+      }
+
+      if (anyOk) {
+        checkedSourcesSet.add(label);
+      }
+    } catch {
+      // ignore unreachable node
+    }
+  };
+
+  const tasks: Promise<any>[] = [querySyncEndpoint('', 'Server Pusat')];
+  LIVE_WORKER_ORIGINS.forEach((origin, idx) => {
+    if (!origin) return;
+    const isCurrentOrigin =
+      typeof window !== 'undefined' && window.location?.origin === origin;
+    if (!isCurrentOrigin) {
+      tasks.push(querySyncEndpoint(origin, `Cloud Worker ${idx + 1}`));
+    }
+  });
+
+  if (supabaseInstance && !isSupabaseBillingRestricted()) {
+    tasks.push(
+      (async () => {
+        try {
+          const [perDateRes, deltaRes] = await Promise.all([
+            supabaseInstance!
+              .from('cinema_sales')
+              .select('id, shows, updated_at')
+              .like('id', `__INSP_DATE_${date}__%`),
+            supabaseInstance!
+              .from('cinema_sales')
+              .select('id, shows, updated_at')
+              .eq('id', '__SYSTEM_SYNC_INSPECTIONS_DELTA__')
+              .maybeSingle(),
+          ]);
+
+          if (!perDateRes.error || !deltaRes.error) {
+            checkedSourcesSet.add('Supabase Cloud');
+          }
+          if (Array.isArray(perDateRes?.data)) {
+            for (const row of perDateRes.data) {
+              if (Array.isArray(row?.shows)) {
+                for (const item of row.shows) {
+                  absorbCloudItem(item, 'Supabase Cloud');
+                }
+              }
+            }
+          }
+          if (Array.isArray(deltaRes?.data?.shows)) {
+            for (const item of deltaRes.data.shows) {
+              absorbCloudItem(item, 'Supabase Cloud');
+            }
+          }
+        } catch {
+          // ignore Supabase error during manual recovery scan
+        }
+      })()
+    );
+  }
+
+  await Promise.allSettled(tasks);
+
+  // Kelompokkan per outlet hanya untuk item yang BELUM masuk / lebih baru dari Dashboard Admin
+  const perOutletMap = new Map<
+    string,
+    {
+      allCloudKeys: Set<string>;
+      missingRecords: ToiletInspectionRecord[];
+      showsSummary: CloudRecoveryShowDetail[];
+      sources: Set<string>;
+      latestTime: string;
+      inspectorNames: Set<string>;
+    }
+  >();
+
+  for (const [canonKey, entry] of cloudByCanonicalKey.entries()) {
+    const cloudRec = entry.record;
+    const canonOutlet = resolveMigratedOutletId(cloudRec.outletId);
+    const localRec = localByCanonicalKey.get(canonKey);
+
+    let bucket = perOutletMap.get(canonOutlet);
+    if (!bucket) {
+      bucket = {
+        allCloudKeys: new Set<string>(),
+        missingRecords: [],
+        showsSummary: [],
+        sources: new Set<string>(),
+        latestTime: '',
+        inspectorNames: new Set<string>(),
+      };
+      perOutletMap.set(canonOutlet, bucket);
+    }
+    bucket.allCloudKeys.add(canonKey);
+    entry.sources.forEach((s) => bucket!.sources.add(s));
+
+    const cloudTs = (cloudRec as any).updatedAt
+      ? new Date((cloudRec as any).updatedAt).getTime()
+      : 0;
+    const localTs = localRec && (localRec as any).updatedAt
+      ? new Date((localRec as any).updatedAt).getTime()
+      : 0;
+    const isMissingInDashboard =
+      !localRec ||
+      (!isInspectionRecordComplete(localRec) && isInspectionRecordComplete(cloudRec)) ||
+      cloudTs > localTs;
+
+    if (isMissingInDashboard) {
+      bucket.missingRecords.push(cloudRec);
+      bucket.showsSummary.push({
+        showNumber: Number(cloudRec.showNumber),
+        type: cloudRec.type === 'Wanita' ? 'Wanita' : 'Pria',
+        inspectorName: cloudRec.inspectorName || 'Cinema Staff',
+        time: cloudRec.time || '-',
+        status: cloudRec.status || 'Sudah Lapor',
+        record: cloudRec,
+      });
+      if (cloudRec.inspectorName) {
+        bucket.inspectorNames.add(cloudRec.inspectorName);
+      }
+      if (cloudRec.time && (!bucket.latestTime || cloudRec.time > bucket.latestTime)) {
+        bucket.latestTime = cloudRec.time;
+      }
+    }
+  }
+
+  const candidates: CloudRecoveryOutletCandidate[] = [];
+  for (const [outletId, bucket] of perOutletMap.entries()) {
+    if (bucket.missingRecords.length === 0) continue;
+    bucket.showsSummary.sort(
+      (a, b) => a.showNumber - b.showNumber || a.type.localeCompare(b.type)
+    );
+    candidates.push({
+      outletId,
+      recordsToPull: bucket.missingRecords,
+      showsSummary: bucket.showsSummary,
+      totalCloudShows: bucket.allCloudKeys.size,
+      missingInDashboardCount: bucket.missingRecords.length,
+      sources: Array.from(bucket.sources),
+      latestTime: bucket.latestTime || '-',
+      inspectorNames: Array.from(bucket.inspectorNames),
+    });
+  }
+
+  candidates.sort((a, b) => b.missingInDashboardCount - a.missingInDashboardCount);
+
+  return {
+    date,
+    scannedPendingOutlets: pendingSet.size,
+    checkedSources: Array.from(checkedSourcesSet),
+    candidates,
+  };
+}
+
+/**
+ * Tarik Selektif ke Dashboard Higienitas:
+ * Hanya memasukkan data Show dari outlet yang dipilih (bermasalah/hilang) tanpa menyentuh outlet lain.
+ */
+export async function pullCloudRecoveryOutletsToDashboard(
+  candidates: CloudRecoveryOutletCandidate[],
+  targetOutletIds?: string[]
+): Promise<{ pulledOutlets: number; pulledRecords: number }> {
+  const targetSet =
+    Array.isArray(targetOutletIds) && targetOutletIds.length > 0
+      ? new Set(targetOutletIds.map((id) => resolveMigratedOutletId(id)))
+      : null;
+
+  const selectedCandidates = (candidates || []).filter(
+    (c) =>
+      c.recordsToPull.length > 0 &&
+      (!targetSet || targetSet.has(resolveMigratedOutletId(c.outletId)))
+  );
+
+  if (selectedCandidates.length === 0) {
+    return { pulledOutlets: 0, pulledRecords: 0 };
+  }
+
+  const currentLocal = StorageService.getInspections();
+  const mergedMap = new Map<string, ToiletInspectionRecord>();
+  for (const loc of currentLocal) {
+    const norm = normalizeInspectionItem(loc);
+    if (norm) mergedMap.set(norm.id, norm);
+  }
+
+  let pulledRecordsCount = 0;
+  const outletDatesToPush = new Map<string, { outletId: string; date: string }>();
+
+  for (const cand of selectedCandidates) {
+    for (const rec of cand.recordsToPull) {
+      const norm = normalizeInspectionItem(rec);
+      if (!norm) continue;
+      mergedMap.set(norm.id, norm);
+      pulledRecordsCount += 1;
+      outletDatesToPush.set(`${norm.outletId}__${norm.date}`, {
+        outletId: norm.outletId,
+        date: norm.date,
+      });
+    }
+  }
+
+  if (pulledRecordsCount > 0) {
+    const finalList = Array.from(mergedMap.values());
+    StorageService.saveMergedInspectionsList(finalList);
+    StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+    StorageService.broadcastChange('inspection');
+
+    // Sinkronkan ulang outlet bermasalah tersebut ke server pusat agar Device/Admin lain juga langsung sinkron
+    await Promise.allSettled(
+      Array.from(outletDatesToPush.values()).map(({ outletId, date }) =>
+        pushLocalInspectionsForOutletDate(outletId, date).catch(() => false)
+      )
+    );
+  }
+
+  return {
+    pulledOutlets: selectedCandidates.length,
+    pulledRecords: pulledRecordsCount,
+  };
+}
+
 /**
  * Ambil Rekap Card Inspection dari Supabase (Menggabungkan Master Archive & Delta Terbaru secara Aditif)
  */
@@ -2916,8 +3330,15 @@ export async function syncEmployeesToSupabase(
 
   try {
     const empList = employees || StorageService.getEmployees();
-    const delRaw = localStorage.getItem('cinema_xxi_deleted_employee_ids');
-    const delList: string[] = deletedIds || (delRaw ? JSON.parse(delRaw) : []);
+    const delRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
+    let parsedDel: string[] = [];
+    try {
+      const p = delRaw ? JSON.parse(delRaw) : [];
+      if (Array.isArray(p)) parsedDel = p;
+    } catch {
+      parsedDel = [];
+    }
+    const delList: string[] = deletedIds || parsedDel;
     const nowIso = new Date().toISOString();
 
     recordSyncTimestamp('__SYSTEM_SYNC_EMPLOYEES__', nowIso, true);
@@ -2961,8 +3382,14 @@ export async function mergeRemoteEmployeesToLocal(): Promise<boolean> {
 
   try {
     const localEmployees = StorageService.getEmployees();
-    const localDelRaw = localStorage.getItem('cinema_xxi_deleted_employee_ids');
-    const localDeletedIds: string[] = localDelRaw ? JSON.parse(localDelRaw) : [];
+    const localDelRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
+    let localDeletedIds: string[] = [];
+    try {
+      const p = localDelRaw ? JSON.parse(localDelRaw) : [];
+      if (Array.isArray(p)) localDeletedIds = p;
+    } catch {
+      localDeletedIds = [];
+    }
 
     let remoteEmployees: Employee[] = [];
     const remoteDeletedIds: string[] = [];
@@ -3018,7 +3445,7 @@ export async function mergeRemoteEmployeesToLocal(): Promise<boolean> {
     });
 
     const mergedDeletedList = Array.from(mergedDeletedSet);
-    localStorage.setItem('cinema_xxi_deleted_employee_ids', JSON.stringify(mergedDeletedList));
+    safeSetLocalStorageItem('cinema_xxi_deleted_employee_ids', JSON.stringify(mergedDeletedList));
 
     const mergedList: Employee[] = [];
     const seenIds = new Set<string>();
@@ -3085,12 +3512,12 @@ export async function mergeRemoteEmployeesToLocal(): Promise<boolean> {
       }
     }
 
-    const currentRaw = localStorage.getItem('cinema_xxi_employees') || '';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_employees') || '';
     const mergedRaw = JSON.stringify(mergedList);
 
     if (currentRaw !== mergedRaw && mergedList.length > 0) {
-      localStorage.setItem('cinema_xxi_employees', mergedRaw);
-      localStorage.setItem('EMPLOYEES_INITIALIZED_V6', 'true');
+      safeSetLocalStorageItem('cinema_xxi_employees', mergedRaw);
+      safeSetLocalStorageItem('EMPLOYEES_INITIALIZED_V6', 'true');
       StorageService.broadcastChange('employees');
       return true;
     }
@@ -3170,11 +3597,11 @@ export async function mergeRemoteEmployeeKpisToLocal(): Promise<boolean> {
     });
 
     const merged = Array.from(kpiMap.values());
-    const currentRaw = localStorage.getItem('cinema_xxi_employee_kpis') || '[]';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_employee_kpis') || '[]';
     const mergedRaw = JSON.stringify(merged);
 
     if (currentRaw !== mergedRaw) {
-      localStorage.setItem('cinema_xxi_employee_kpis', mergedRaw);
+      safeSetLocalStorageItem('cinema_xxi_employee_kpis', mergedRaw);
       StorageService.broadcastChange('employee-kpis');
       return true;
     }
@@ -3278,10 +3705,10 @@ export async function mergeRemoteCashierPerformanceToLocal(): Promise<boolean> {
     });
 
     const merged = Array.from(map.values());
-    const currentRaw = localStorage.getItem('cinema_xxi_cashier_performance_daily') || '[]';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_cashier_performance_daily') || '[]';
     const mergedRaw = JSON.stringify(merged);
     if (currentRaw !== mergedRaw) {
-      localStorage.setItem('cinema_xxi_cashier_performance_daily', mergedRaw);
+      safeSetLocalStorageItem('cinema_xxi_cashier_performance_daily', mergedRaw);
       StorageService.broadcastChange('sdm-performance');
       return true;
     }
@@ -3381,10 +3808,10 @@ export async function mergeRemoteCashierProductsToLocal(): Promise<boolean> {
     });
 
     const merged = Array.from(map.values());
-    const currentRaw = localStorage.getItem('cinema_xxi_cashier_monthly_products') || '[]';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_cashier_monthly_products') || '[]';
     const mergedRaw = JSON.stringify(merged);
     if (currentRaw !== mergedRaw) {
-      localStorage.setItem('cinema_xxi_cashier_monthly_products', mergedRaw);
+      safeSetLocalStorageItem('cinema_xxi_cashier_monthly_products', mergedRaw);
       StorageService.broadcastChange('sdm-products');
       return true;
     }
@@ -3573,10 +4000,10 @@ export async function mergeRemoteBakingSalesToLocal(): Promise<boolean> {
     });
 
     const merged = Array.from(map.values());
-    const currentRaw = localStorage.getItem('cinema_xxi_baking_sales') || '[]';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_baking_sales') || '[]';
     const mergedRaw = JSON.stringify(merged);
     if (currentRaw !== mergedRaw) {
-      localStorage.setItem('cinema_xxi_baking_sales', mergedRaw);
+      safeSetLocalStorageItem('cinema_xxi_baking_sales', mergedRaw);
       StorageService.broadcastChange('baking');
       return true;
     }
@@ -3676,10 +4103,10 @@ export async function mergeRemoteDailySectionSalesToLocal(): Promise<boolean> {
     });
 
     const merged = Array.from(map.values());
-    const currentRaw = localStorage.getItem('cinema_xxi_daily_section_sales') || '[]';
+    const currentRaw = safeGetLocalStorageItem('cinema_xxi_daily_section_sales') || '[]';
     const mergedRaw = JSON.stringify(merged);
     if (currentRaw !== mergedRaw) {
-      localStorage.setItem('cinema_xxi_daily_section_sales', mergedRaw);
+      safeSetLocalStorageItem('cinema_xxi_daily_section_sales', mergedRaw);
       StorageService.broadcastChange('sdm-section');
       return true;
     }
@@ -3779,12 +4206,12 @@ export async function mergeRemoteOutletsAndAreasToLocal(): Promise<boolean> {
         }
       });
       const mergedOutlets = Array.from(map.values());
-      const currentRaw = localStorage.getItem('cinema_xxi_outlets') || '[]';
+      const currentRaw = safeGetLocalStorageItem('cinema_xxi_outlets') || '[]';
       const mergedRaw = JSON.stringify(mergedOutlets);
       if (currentRaw !== mergedRaw) {
-        localStorage.setItem('cinema_xxi_outlets', mergedRaw);
-        localStorage.setItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
-        localStorage.setItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+        safeSetLocalStorageItem('cinema_xxi_outlets', mergedRaw);
+        safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
+        safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
         StorageService.broadcastChange('outlets');
         updated = true;
       }
@@ -3809,11 +4236,11 @@ export async function mergeRemoteOutletsAndAreasToLocal(): Promise<boolean> {
         }
       });
       const mergedAreas = Array.from(map.values());
-      const currentRaw = localStorage.getItem('cinema_xxi_areas') || '[]';
+      const currentRaw = safeGetLocalStorageItem('cinema_xxi_areas') || '[]';
       const mergedRaw = JSON.stringify(mergedAreas);
       if (currentRaw !== mergedRaw) {
-        localStorage.setItem('cinema_xxi_areas', mergedRaw);
-        localStorage.setItem('cinema_xxi_areas_synced_v2_db', 'true');
+        safeSetLocalStorageItem('cinema_xxi_areas', mergedRaw);
+        safeSetLocalStorageItem('cinema_xxi_areas_synced_v2_db', 'true');
         StorageService.broadcastChange('areas');
         updated = true;
       }
@@ -4211,10 +4638,10 @@ function applyRemoteMaintenanceRowToLocal(maintRow: any): boolean {
     }
   });
   const mergedMaint = Array.from(map.values());
-  const curRaw = localStorage.getItem('cinema_xxi_maintenance_records') || '[]';
+  const curRaw = safeGetLocalStorageItem('cinema_xxi_maintenance_records') || '[]';
   const nextRaw = JSON.stringify(mergedMaint);
   if (curRaw !== nextRaw) {
-    localStorage.setItem('cinema_xxi_maintenance_records', nextRaw);
+    safeSetLocalStorageItem('cinema_xxi_maintenance_records', nextRaw);
     StorageService.broadcastChange('maintenance');
     return true;
   }
@@ -4341,7 +4768,7 @@ export async function pullMaintenanceNow(): Promise<{
 
 let inFlightSalesPull: Promise<boolean> | null = null;
 let lastSalesPullNowMs = 0;
-const SALES_MENU_PULL_COOLDOWN_MS = 3000;
+const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 15000 : 5000;
 const SALES_DELTA_MAX_GAP_MS = 48 * 60 * 60 * 1000;
 
 function canUseDeltaOnlySalesSync(
@@ -4522,18 +4949,29 @@ export async function mergeRemoteAdditionalModulesToLocal(
     if (usersRow && Array.isArray(usersRow.shows) && usersRow.shows[0]) {
       const payload = usersRow.shows[0];
       if (Array.isArray(payload.deletedUsers)) {
-        const curDelRaw = localStorage.getItem('cinema_xxi_deleted_user_ids') || '[]';
-        const curDel: string[] = JSON.parse(curDelRaw);
+        const curDelRaw = safeGetLocalStorageItem('cinema_xxi_deleted_user_ids') || '[]';
+        let curDel: string[] = [];
+        try {
+          const parsedDel = JSON.parse(curDelRaw);
+          if (Array.isArray(parsedDel)) curDel = parsedDel;
+        } catch {
+          curDel = [];
+        }
         const mergedDel = Array.from(new Set([...curDel, ...payload.deletedUsers]));
         if (JSON.stringify(mergedDel) !== curDelRaw) {
-          localStorage.setItem('cinema_xxi_deleted_user_ids', JSON.stringify(mergedDel));
+          safeSetLocalStorageItem('cinema_xxi_deleted_user_ids', JSON.stringify(mergedDel));
         }
       }
       if (Array.isArray(payload.users) && payload.users.length > 0) {
         const localUsers = StorageService.getUsersList();
-        const delSet = new Set<string>(
-          JSON.parse(localStorage.getItem('cinema_xxi_deleted_user_ids') || '[]')
-        );
+        let curDelList: string[] = [];
+        try {
+          const parsed = JSON.parse(safeGetLocalStorageItem('cinema_xxi_deleted_user_ids') || '[]');
+          if (Array.isArray(parsed)) curDelList = parsed;
+        } catch {
+          curDelList = [];
+        }
+        const delSet = new Set<string>(curDelList);
         const map = new Map<string, any>();
         localUsers.forEach((u) => {
           if (u && u.id && !delSet.has(u.id) && !delSet.has(u.username)) {
@@ -4561,10 +4999,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
           }
         });
         const mergedUsers = Array.from(map.values());
-        const curRaw = localStorage.getItem('cinema_xxi_users_list') || '[]';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_users_list') || '[]';
         const nextRaw = JSON.stringify(mergedUsers);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_users_list', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_users_list', nextRaw);
           StorageService.broadcastChange('users');
           updated = true;
         }
@@ -4580,10 +5018,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
       if (remoteGenres && typeof remoteGenres === 'object') {
         const localGenres = StorageService.getFilmGenreRegistry();
         const mergedGenres = { ...localGenres, ...remoteGenres };
-        const curRaw = localStorage.getItem('cinema_xxi_movie_genres') || '{}';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_movie_genres') || '{}';
         const nextRaw = JSON.stringify(mergedGenres);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_movie_genres', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_movie_genres', nextRaw);
           StorageService.broadcastChange('genre-updated');
           updated = true;
         }
@@ -4601,10 +5039,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
         }
       });
       const merged = Array.from(map.values());
-      const curRaw = localStorage.getItem('cinema_xxi_outlet_administration') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_outlet_administration') || '[]';
       const nextRaw = JSON.stringify(merged);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_outlet_administration', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_outlet_administration', nextRaw);
         StorageService.broadcastChange('administration');
         updated = true;
       }
@@ -4621,10 +5059,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
         }
       });
       const merged = Array.from(map.values());
-      const curRaw = localStorage.getItem('cinema_xxi_bopo_records') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_bopo_records') || '[]';
       const nextRaw = JSON.stringify(merged);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_bopo_records', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_bopo_records', nextRaw);
         StorageService.broadcastChange('bopo');
         updated = true;
       }
@@ -4632,10 +5070,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
 
     const lfRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_LOST_FOUND__');
     if (lfRow && Array.isArray(lfRow.shows)) {
-      const curRaw = localStorage.getItem('cinema_xxi_lost_and_found') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_lost_and_found') || '[]';
       const nextRaw = JSON.stringify(lfRow.shows);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_lost_and_found', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_lost_and_found', nextRaw);
         StorageService.broadcastChange('lost-found');
         updated = true;
       }
@@ -4645,37 +5083,37 @@ export async function mergeRemoteAdditionalModulesToLocal(
     if (whRow && Array.isArray(whRow.shows) && whRow.shows[0]) {
       const payload = whRow.shows[0];
       if (Array.isArray(payload.items)) {
-        const curRaw = localStorage.getItem('cinema_xxi_warehouse_items') || '[]';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_warehouse_items') || '[]';
         const nextRaw = JSON.stringify(payload.items);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_warehouse_items', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_warehouse_items', nextRaw);
           StorageService.broadcastChange('warehouse-items');
           updated = true;
         }
       }
       if (Array.isArray(payload.txs)) {
-        const curRaw = localStorage.getItem('cinema_xxi_stock_transactions') || '[]';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_transactions') || '[]';
         const nextRaw = JSON.stringify(payload.txs);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_stock_transactions', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_stock_transactions', nextRaw);
           StorageService.broadcastChange('stock-transactions');
           updated = true;
         }
       }
       if (Array.isArray(payload.opname)) {
-        const curRaw = localStorage.getItem('cinema_xxi_stock_opname_history') || '[]';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_opname_history') || '[]';
         const nextRaw = JSON.stringify(payload.opname);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_stock_opname_history', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_stock_opname_history', nextRaw);
           StorageService.broadcastChange('stock-opname');
           updated = true;
         }
       }
       if (payload.drafts && typeof payload.drafts === 'object') {
-        const curRaw = localStorage.getItem('cinema_xxi_stock_opname_drafts') || '{}';
+        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_opname_drafts') || '{}';
         const nextRaw = JSON.stringify(payload.drafts);
         if (curRaw !== nextRaw) {
-          localStorage.setItem('cinema_xxi_stock_opname_drafts', nextRaw);
+          safeSetLocalStorageItem('cinema_xxi_stock_opname_drafts', nextRaw);
           StorageService.broadcastChange('stock-opname-drafts');
           updated = true;
         }
@@ -4706,10 +5144,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
         }
       });
       const mergedQuotes = Array.from(map.values());
-      const curRaw = localStorage.getItem('cinema_xxi_daily_quotes') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_daily_quotes') || '[]';
       const nextRaw = JSON.stringify(mergedQuotes);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_daily_quotes', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_daily_quotes', nextRaw);
         StorageService.broadcastChange('daily-quotes');
         updated = true;
       }
@@ -4748,20 +5186,20 @@ export async function mergeRemoteAdditionalModulesToLocal(
       });
 
       const mergedDevices = Array.from(devMap.values());
-      const curDevRaw = localStorage.getItem('cinema_xxi_iot_devices') || '[]';
+      const curDevRaw = safeGetLocalStorageItem('cinema_xxi_iot_devices') || '[]';
       const nextDevRaw = JSON.stringify(mergedDevices);
       if (curDevRaw !== nextDevRaw) {
-        localStorage.setItem('cinema_xxi_iot_devices', nextDevRaw);
+        safeSetLocalStorageItem('cinema_xxi_iot_devices', nextDevRaw);
         updated = true;
       }
 
       const sortedReadings = Array.from(readingMap.values())
         .sort((a: any, b: any) => String(b.recordedAt || '').localeCompare(String(a.recordedAt || '')))
         .slice(0, 240);
-      const curReadRaw = localStorage.getItem('cinema_xxi_iot_readings') || '[]';
+      const curReadRaw = safeGetLocalStorageItem('cinema_xxi_iot_readings') || '[]';
       const nextReadRaw = JSON.stringify(sortedReadings);
       if (curReadRaw !== nextReadRaw) {
-        localStorage.setItem('cinema_xxi_iot_readings', nextReadRaw);
+        safeSetLocalStorageItem('cinema_xxi_iot_readings', nextReadRaw);
         updated = true;
       }
 
@@ -4808,10 +5246,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
         });
       });
       const mergedAssets = Array.from(map.values());
-      const curRaw = localStorage.getItem('cinema_xxi_toilet_assets') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_toilet_assets') || '[]';
       const nextRaw = JSON.stringify(mergedAssets);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_toilet_assets', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_toilet_assets', nextRaw);
         StorageService.broadcastChange('toilet-assets');
         updated = true;
       }
@@ -4823,10 +5261,10 @@ export async function mergeRemoteAdditionalModulesToLocal(
         StorageService.getToiletDamageHistory(),
         damageHistoryRow.shows
       );
-      const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
+      const curRaw = safeGetLocalStorageItem('cinema_xxi_toilet_damage_history') || '[]';
       const nextRaw = JSON.stringify(mergedHistory);
       if (curRaw !== nextRaw) {
-        localStorage.setItem('cinema_xxi_toilet_damage_history', nextRaw);
+        safeSetLocalStorageItem('cinema_xxi_toilet_damage_history', nextRaw);
         StorageService.broadcastChange('toilet-damage-history');
         updated = true;
       }
@@ -4866,7 +5304,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = 15000;
+const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 60000 : 30000;
 
 export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   const client = getSupabase();
@@ -5534,10 +5972,10 @@ function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
       updatedBy: raLatest >= exLatest ? ra.updatedBy || existing.updatedBy : existing.updatedBy || ra.updatedBy,
     });
   });
-  const curRaw = localStorage.getItem('cinema_xxi_toilet_assets') || '[]';
+  const curRaw = safeGetLocalStorageItem('cinema_xxi_toilet_assets') || '[]';
   const nextRaw = JSON.stringify(Array.from(map.values()));
   if (curRaw !== nextRaw) {
-    localStorage.setItem('cinema_xxi_toilet_assets', nextRaw);
+    safeSetLocalStorageItem('cinema_xxi_toilet_assets', nextRaw);
     StorageService.broadcastChange('toilet-assets');
   }
 }
@@ -5647,10 +6085,10 @@ function absorbRealtimeToiletDamageHistory(shows: any[], updatedAt?: string): vo
     StorageService.getToiletDamageHistory(),
     shows
   );
-  const curRaw = localStorage.getItem('cinema_xxi_toilet_damage_history') || '[]';
+  const curRaw = safeGetLocalStorageItem('cinema_xxi_toilet_damage_history') || '[]';
   const nextRaw = JSON.stringify(mergedHistory);
   if (curRaw !== nextRaw) {
-    localStorage.setItem('cinema_xxi_toilet_damage_history', nextRaw);
+    safeSetLocalStorageItem('cinema_xxi_toilet_damage_history', nextRaw);
     StorageService.broadcastChange('toilet-damage-history');
   }
 }
@@ -5779,22 +6217,45 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
   const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
 
-  // 1. Dorong antrean laporan lokal yang tertunda (inspeksi & semua menu), lalu tarik pembaruan terbaru secara diferensial
-  flushPendingInspectionSyncs().catch(() => {});
-  flushUniversalPendingUpserts().catch(() => {});
-  pullAllRemoteToLocal(false).finally(() => {
-    seedInternalServerFromLocalDevice();
-  });
+  const isPreviewMode = isPreviewBridgeHost();
+  const pollIntervalMs = isPreviewMode ? 90000 : 60000;
+  let initialSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelled = false;
+
+  const runInitialSync = () => {
+    if (cancelled) return;
+    flushPendingInspectionSyncs().catch(() => {});
+    flushUniversalPendingUpserts().catch(() => {});
+    pullAllRemoteToLocal(false).finally(() => {
+      if (!cancelled) {
+        seedInternalServerFromLocalDevice();
+      }
+    });
+  };
+
+  // 1. Pada preview/dev, beri jeda 1.8 detik agar seluruh modul halaman selesai dimuat sebelum request sinkronisasi berjalan
+  if (isPreviewMode) {
+    initialSyncTimer = setTimeout(runInitialSync, 1800);
+  } else {
+    runInitialSync();
+  }
+
+  const clearInitialSyncTimer = () => {
+    if (initialSyncTimer) {
+      clearTimeout(initialSyncTimer);
+      initialSyncTimer = null;
+    }
+  };
 
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') {
       flushPendingInspectionSyncs().catch(() => {});
       flushUniversalPendingUpserts().catch(() => {});
-      pullSalesNow(false).catch(() => {});
       pullAllRemoteToLocal(false);
     }
   };
   const handleFocus = () => {
+    if (isPreviewMode) return;
     if (
       document.visibilityState === 'visible' &&
       (typeof navigator === 'undefined' || navigator.onLine !== false)
@@ -5806,7 +6267,6 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     clearWorkerRateLimit();
     flushPendingInspectionSyncs().catch(() => {});
     flushUniversalPendingUpserts(true).catch(() => {});
-    pullSalesNow(false).catch(() => {});
     pullAllRemoteToLocal(false);
   };
   document.addEventListener('visibilitychange', handleVisibility);
@@ -5825,15 +6285,12 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     const key1 = `cinema_xxi_occupancy_records_${outletId}_${date}`;
     const key2 = `cinema_xxi_occupancy_${outletId}_${date}`;
     const serialized = JSON.stringify(rows);
+    safeSetLocalStorageItem(key1, serialized);
+    safeSetLocalStorageItem(key2, serialized);
     try {
-      localStorage.setItem(key1, serialized);
-      localStorage.setItem(key2, serialized);
-    } catch {
-      // Jangan hapus cinema_xxi_daily_sales — simpan di memory & IndexedDB Vault
-    }
-    try {
-      const manRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
-      const man = manRaw ? JSON.parse(manRaw) : {};
+      const manRaw = safeGetLocalStorageItem('cinema_xxi_occupancy_manifest');
+      const parsedMan = manRaw ? JSON.parse(manRaw) : {};
+      const man = parsedMan && typeof parsedMan === 'object' && !Array.isArray(parsedMan) ? parsedMan : {};
       if (!man[outletId] || !Array.isArray(man[outletId])) man[outletId] = [];
       if (!man[outletId].includes(date)) {
         man[outletId].push(date);
@@ -5844,7 +6301,7 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         data: rows,
         updatedAt: updatedAt || new Date().toISOString(),
       };
-      localStorage.setItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
+      safeSetLocalStorageItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
     } catch {
       // ignore
     }
@@ -5894,7 +6351,7 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     }
   }
 
-  // Mode Bebas Egress / 402: jalankan polling meta super ringan 30 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
+  // Mode Bebas Egress / 402: jalankan polling meta ringan (90s di preview / 60s di produksi) tanpa membuka WebSocket Supabase
   if (shouldSkipSupabaseCloud()) {
     const intervalId = setInterval(() => {
       if (
@@ -5905,8 +6362,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 30000);
+    }, pollIntervalMs);
     return () => {
+      cancelled = true;
+      clearInitialSyncTimer();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
@@ -6057,15 +6516,17 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         }
       });
 
-    // Heartbeat delta check ringan (~400B) setiap 60 detik HANYA saat tab aktif/terlihat (hemat kuota Cloudflare Workers & Supabase)
+    // Heartbeat delta check ringan HANYA saat tab aktif/terlihat (90s di preview / 60s di produksi)
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 30000);
+    }, pollIntervalMs);
 
     return () => {
+      cancelled = true;
+      clearInitialSyncTimer();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
@@ -6090,8 +6551,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 30000);
+    }, pollIntervalMs);
     return () => {
+      cancelled = true;
+      clearInitialSyncTimer();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
@@ -6314,7 +6777,7 @@ export async function mergeRemoteConfigToLocal(): Promise<boolean> {
       }
 
       if (changed) {
-        localStorage.setItem('cinema_xxi_config', JSON.stringify(currentConfig));
+        safeSetLocalStorageItem('cinema_xxi_config', JSON.stringify(currentConfig));
         StorageService.broadcastChange('config');
       }
       return true;

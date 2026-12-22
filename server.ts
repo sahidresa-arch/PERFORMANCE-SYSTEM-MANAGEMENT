@@ -1,7 +1,6 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 
 // Prevent transient stream/socket or Vite pre-warm errors from crashing the server process
 process.on('uncaughtException', (err) => {
@@ -12,7 +11,14 @@ process.on('unhandledRejection', (reason: any) => {
   console.warn('[Server Warning] Caught unhandledRejection:', reason?.message || reason);
 });
 
-const PORT = 3000;
+const rawEnvPort = Number(process.env.PORT);
+const nginxPort = Number(process.env.NGINX_PORT);
+const PORT =
+  process.env.NODE_ENV === 'production' &&
+  rawEnvPort > 0 &&
+  rawEnvPort !== nginxPort
+    ? rawEnvPort
+    : Number(process.env.DEFAULT_APP_PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_FILE = path.join(DATA_DIR, 'cinema_xxi_sync_store.json');
 
@@ -151,7 +157,8 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     ? incomingRow.updated_at
     : existingRow.updated_at;
 
-  const isPerDateInspRow = rowId.startsWith('__INSP_DATE_');
+  const isPerDateInspRow =
+    rowId.startsWith('__INSP_DATE_') || rowId.startsWith('__INSP_CLOUD_BACKUP_');
   const isInspectionRow =
     rowId === '__SYSTEM_SYNC_INSPECTIONS__' ||
     rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' ||
@@ -287,7 +294,7 @@ let isLiveBridgePulling = false;
 async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void> {
   const now = Date.now();
   const lastAt = targetedLikePullAt.get(prefixPattern) || 0;
-  if (now - lastAt < 30000) return;
+  if (now - lastAt < 60000) return;
   targetedLikePullAt.set(prefixPattern, now);
 
   const activeEndpoints = LIVE_WORKER_ENDPOINTS.filter(
@@ -354,7 +361,11 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
 
 async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
   const now = Date.now();
-  if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < 120000)) {
+  const hasCachedData =
+    Object.keys(syncStore.cinema_sales).length > 0 ||
+    Object.keys(syncStore.cinema_occupancy).length > 0;
+  const bridgeCooldownMs = hasCachedData ? 300000 : 120000;
+  if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < bridgeCooldownMs)) {
     return;
   }
   isLiveBridgePulling = true;
@@ -589,7 +600,16 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
   return { rows: mergedRows, workerHits, changed };
 }
 
-hydrateStoreFromLiveWorkers(true).catch(() => {});
+const hasInitialDiskStore =
+  Object.keys(syncStore.cinema_sales).length > 0 ||
+  Object.keys(syncStore.cinema_occupancy).length > 0;
+if (hasInitialDiskStore) {
+  setTimeout(() => {
+    hydrateStoreFromLiveWorkers(false).catch(() => {});
+  }, 20000);
+} else {
+  hydrateStoreFromLiveWorkers(true).catch(() => {});
+}
 
 // Active SSE Clients for Real-Time Cross-Device Broadcast
 const sseClients = new Set<express.Response>();
@@ -997,7 +1017,8 @@ async function startServer() {
         table === 'cinema_sales' &&
         likeFilter?.col === 'id' &&
         typeof likeFilter?.pattern === 'string' &&
-        likeFilter.pattern.startsWith('__INSP_DATE_')
+        (likeFilter.pattern.startsWith('__INSP_DATE_') ||
+          likeFilter.pattern.startsWith('__INSP_CLOUD_BACKUP_'))
       ) {
         await Promise.race([
           pullSalesLikeFromLiveWorkers(likeFilter.pattern),
@@ -1664,6 +1685,7 @@ async function startServer() {
   // Mount Vite in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
     process.env.DISABLE_HMR = 'true';
+    const { createServer: createViteServer } = await import('vite');
     const vitePromise = createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'spa',

@@ -1,4 +1,5 @@
 import { Area, Outlet, BakingProduct, User } from '../types';
+import { EXTRA_MAINTENANCE_AREAS, MIGRATED_AREA_EXTRA_OUTLETS } from './data/aparExtraOutlets';
 
 export const INITIAL_AREAS: Area[] = [
   {
@@ -1744,6 +1745,139 @@ export const INITIAL_USERS: User[] = [
   },
 
 ];
+
+// Helper pembuat akun Area Manager & Manager Outlet otomatis untuk area/outlet yang belum memiliki akun
+const EXISTING_AREA_MANAGER_AREA_IDS = new Set<string>(
+  INITIAL_USERS.filter((u) => u.role === 'area_manager' && u.areaId).map((u) => String(u.areaId))
+);
+const EXISTING_MANAGER_OUTLET_IDS = new Set<string>(
+  INITIAL_USERS.filter((u) => u.role === 'manager' && u.outletId).map((u) => String(u.outletId))
+);
+const EXISTING_CLEANER_OUTLET_IDS = new Set<string>(
+  INITIAL_USERS.filter((u) => u.role === 'cleaner' && u.outletId).map((u) => String(u.outletId))
+);
+const USED_USER_IDS = new Set<string>(INITIAL_USERS.map((u) => u.id));
+const USED_USERNAMES = new Set<string>(INITIAL_USERS.map((u) => u.username.toLowerCase()));
+
+const formatAreaDisplayName = (rawName: string): string =>
+  rawName
+    .split(/\s+/)
+    .map((word) =>
+      word
+        .split('-')
+        .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ''))
+        .join('-')
+    )
+    .join(' ');
+
+const makeAreaManagerSlug = (areaId: string): string => {
+  const base = areaId
+    .replace(/^area-/, '')
+    .replace(/^jawa-barat-/, 'jabar')
+    .replace(/^jawa-tengah-/, 'jateng')
+    .replace(/^jawa-timur-/, 'jatim')
+    .replace(/-/g, '');
+  return base;
+};
+
+const makeOutletAccountSlug = (outletId: string): string => {
+  let slug = outletId
+    .replace(/^apar-extra-/, '')
+    .replace(/^cafe-/, '')
+    .replace(/-xxi(?=-|$)/g, '')
+    .replace(/-/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  if (!slug) {
+    slug = outletId.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+  }
+  return slug;
+};
+
+EXTRA_MAINTENANCE_AREAS.forEach((area) => {
+  if (!area?.id || EXISTING_AREA_MANAGER_AREA_IDS.has(area.id)) return;
+  const slug = makeAreaManagerSlug(area.id);
+  let id = `user-am-${slug}`;
+  let username = `area_${slug}`;
+  let suffix = 2;
+  while (USED_USER_IDS.has(id) || USED_USERNAMES.has(username.toLowerCase())) {
+    id = `user-am-${slug}_${suffix}`;
+    username = `area_${slug}_${suffix}`;
+    suffix += 1;
+  }
+  USED_USER_IDS.add(id);
+  USED_USERNAMES.add(username.toLowerCase());
+  EXISTING_AREA_MANAGER_AREA_IDS.add(area.id);
+  INITIAL_USERS.push({
+    id,
+    username,
+    name: `Area Manager ${formatAreaDisplayName(area.name)}`,
+    role: 'area_manager',
+    areaId: area.id,
+    assignedAreas: [area.id],
+    allowedMenuGroups: ['inspection', 'maintenance'],
+    password: 'admin123',
+    isActive: true,
+  });
+});
+
+MIGRATED_AREA_EXTRA_OUTLETS.forEach((outlet) => {
+  if (!outlet?.id || EXISTING_MANAGER_OUTLET_IDS.has(outlet.id)) return;
+  const slug = makeOutletAccountSlug(outlet.id);
+  let id = `user-mgr-${slug}`;
+  let username = slug;
+  let suffix = 2;
+  while (USED_USER_IDS.has(id) || USED_USERNAMES.has(username.toLowerCase())) {
+    const fallbackSlug = `${outlet.id.replace(/^apar-extra-/, '').replace(/-/g, '_')}${suffix > 2 ? `_${suffix}` : ''}`;
+    id = `user-mgr-${fallbackSlug}`;
+    username = fallbackSlug;
+    suffix += 1;
+  }
+  USED_USER_IDS.add(id);
+  USED_USERNAMES.add(username.toLowerCase());
+  EXISTING_MANAGER_OUTLET_IDS.add(outlet.id);
+  INITIAL_USERS.push({
+    id,
+    username,
+    name: `Manager ${outlet.name}`,
+    role: 'manager',
+    outletId: outlet.id,
+    areaId: outlet.areaId,
+    class: outlet.class,
+    allowedMenuGroups: ['inspection', 'maintenance'],
+    password: 'admin123',
+    isActive: true,
+  });
+});
+
+// Helper pembuat akun Cleaner Outlet otomatis untuk seluruh area selain Bogor 1 & Depok, Bogor 2, Jawa Tengah 1-3, Jawa Timur 1-4
+MIGRATED_AREA_EXTRA_OUTLETS.forEach((outlet) => {
+  if (!outlet?.id || EXISTING_CLEANER_OUTLET_IDS.has(outlet.id)) return;
+  const slug = makeOutletAccountSlug(outlet.id);
+  let id = `user-cln-${slug}`;
+  let username = `cleaner_${slug}`;
+  let suffix = 2;
+  while (USED_USER_IDS.has(id) || USED_USERNAMES.has(username.toLowerCase())) {
+    const fallbackSlug = `${outlet.id.replace(/^apar-extra-/, '').replace(/-/g, '_')}${suffix > 2 ? `_${suffix}` : ''}`;
+    id = `user-cln-${fallbackSlug}`;
+    username = `cleaner_${fallbackSlug}`;
+    suffix += 1;
+  }
+  USED_USER_IDS.add(id);
+  USED_USERNAMES.add(username.toLowerCase());
+  EXISTING_CLEANER_OUTLET_IDS.add(outlet.id);
+  INITIAL_USERS.push({
+    id,
+    username,
+    name: `Cleaner ${outlet.name}`,
+    role: 'cleaner',
+    outletId: outlet.id,
+    areaId: outlet.areaId,
+    class: outlet.class,
+    password: 'admin123',
+    isActive: true,
+  });
+});
 
 export const CHECKLIST_ITEMS = [
   { key: 'bau', label: 'Bau', icon: 'wind' },

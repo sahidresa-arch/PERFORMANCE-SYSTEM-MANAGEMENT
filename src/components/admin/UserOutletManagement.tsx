@@ -1623,9 +1623,9 @@ export const UserOutletManagement: React.FC<UserOutletManagementProps> = ({
               </p>
               <ul className="list-disc pl-5 space-y-1 text-slate-700">
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'admin').length} Master Administrator</strong> (admin)</li>
-                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'area_manager').length} Area Manager</strong> (Bogor 1 &amp; 2, Jawa Tengah 1–3, Jawa Timur 1–4)</li>
-                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'manager').length} Manager Outlet</strong> (cabang wilayah Bogor 1 &amp; 2)</li>
-                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'cleaner').length} Cleaner Outlet</strong> (Bogor 1 &amp; 2, Jawa Tengah 1–3, Jawa Timur 1–4)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'area_manager').length} Area Manager</strong> (Seluruh Area XXI)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'manager').length} Manager Outlet</strong> (Seluruh Area XXI)</li>
+                <li><strong>{INITIAL_USERS.filter((u) => u.role === 'cleaner').length} Cleaner Outlet</strong> (Seluruh Area XXI)</li>
                 <li><strong>{INITIAL_USERS.filter((u) => u.role === 'quality_control').length} Quality Control</strong></li>
                 <li><strong className="text-emerald-700">Pembersihan Duplikat:</strong> Menghapus semua user ganda (*double user*), ID ganda, dan memperbaiki struktur akun.</li>
               </ul>

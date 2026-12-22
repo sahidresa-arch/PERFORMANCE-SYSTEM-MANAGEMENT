@@ -80,7 +80,10 @@ import {
   Archive,
   Fan,
   Settings2,
+  CloudDownload,
+  RefreshCw,
 } from 'lucide-react';
+import type { CloudRecoveryScanResult } from '../../lib/supabase';
 
 const ASSET_PROMPT_EFFECTIVE_DATE = '2026-12-04';
 const PHOTO_PROMPT_EFFECTIVE_DATE = '2026-12-07';
@@ -233,6 +236,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     roleStr === 'outlet_manager';
   const canManageInspectionOutlets =
     roleStr === 'admin' || roleStr === 'quality_control';
+  const isAdminOnly = roleStr === 'admin';
 
   const [hiddenOutletIds, setHiddenOutletIds] = useState<string[]>(() =>
     StorageService.getInspectionHiddenOutletIds().map((id) => resolveMigratedOutletId(id))
@@ -245,6 +249,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [isManageOutletsModalOpen, setIsManageOutletsModalOpen] = useState(false);
   const [manageOutletTab, setManageOutletTab] = useState<'active' | 'hidden'>('active');
   const [manageOutletSearch, setManageOutletSearch] = useState('');
+
+  // Admin-only Selective Cloud Recovery State
+  const [isCloudRecoveryModalOpen, setIsCloudRecoveryModalOpen] = useState(false);
+  const [isScanningCloudRecovery, setIsScanningCloudRecovery] = useState(false);
+  const [isPullingCloudRecovery, setIsPullingCloudRecovery] = useState(false);
+  const [pullingCloudOutletId, setPullingCloudOutletId] = useState<string | null>(null);
+  const [cloudRecoveryResult, setCloudRecoveryResult] = useState<CloudRecoveryScanResult | null>(null);
+  const [cloudRecoveryNotice, setCloudRecoveryNotice] = useState('');
+  const [cloudRecoverySearch, setCloudRecoverySearch] = useState('');
+  const [cloudRecoveryDate, setCloudRecoveryDate] = useState<string>(selectedDate);
 
   const reloadHiddenOutlets = useCallback(() => {
     setHiddenOutletIds(
@@ -738,6 +752,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     outletName: string;
     toiletType: 'Pria' | 'Wanita';
     showNumber: number;
+    damagedOnly?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -1841,6 +1856,118 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const compliancePercentage = Math.round(
     ((filteredOutlets.length - unreportedList.length) / (filteredOutlets.length || 1)) * 100
   );
+
+  useEffect(() => {
+    setCloudRecoveryDate(selectedDate);
+    setCloudRecoveryResult(null);
+    setCloudRecoveryNotice('');
+    setCloudRecoverySearch('');
+  }, [selectedDate, selectedAreaId]);
+
+  const handleScanPendingCloudRecovery = async (openModal = true, overrideDate?: string) => {
+    if (!isAdminOnly) return;
+    const targetDate = overrideDate || (openModal ? selectedDate : cloudRecoveryDate) || selectedDate;
+    if (openModal) {
+      setCloudRecoveryDate(targetDate);
+      setIsCloudRecoveryModalOpen(true);
+    }
+    setIsScanningCloudRecovery(true);
+    setCloudRecoveryNotice('');
+    try {
+      const localForTargetDate = StorageService.getInspections()
+        .filter((ins: ToiletInspectionRecord) => {
+          const normId = resolveMigratedOutletId(ins.outletId);
+          return (
+            ins.date === targetDate &&
+            ins.outletId !== 'hs-aeon-sentul-xxi' &&
+            ins.outletId !== 'hs-margo-city-xxi' &&
+            ins.outletId !== 'premiere-pesona-square-xxi' &&
+            !hiddenOutletIdSet.has(normId)
+          );
+        })
+        .map((ins) => ({
+          ...ins,
+          outletId: resolveMigratedOutletId(ins.outletId),
+        }));
+
+      const pendingOutletIds = Array.from(
+        new Set(
+          filteredOutlets
+            .filter((o) => {
+              const normOId = resolveMigratedOutletId(o.id);
+              const outletIns = localForTargetDate.filter((ins) => ins.outletId === normOId);
+              const uniqueShows = new Set(
+                outletIns.map((ins) => Number(ins.showNumber)).filter((n) => n >= 1 && n <= 5)
+              );
+              return uniqueShows.size < 5;
+            })
+            .map((o) => resolveMigratedOutletId(o.id))
+        )
+      );
+
+      const m = await import('../../lib/supabase');
+      const result = await m.scanPendingOutletsInCloudForDate(
+        targetDate,
+        pendingOutletIds,
+        localForTargetDate
+      );
+      setCloudRecoveryResult(result);
+    } catch {
+      setCloudRecoveryNotice(
+        'Gagal memindai server cloud. Pastikan koneksi internet aktif lalu coba lagi.'
+      );
+    } finally {
+      setIsScanningCloudRecovery(false);
+    }
+  };
+
+  const handlePullCloudRecovery = async (targetOutletIds?: string[]) => {
+    if (!isAdminOnly || !cloudRecoveryResult || cloudRecoveryResult.candidates.length === 0) {
+      return;
+    }
+    setIsPullingCloudRecovery(true);
+    setPullingCloudOutletId(targetOutletIds && targetOutletIds.length === 1 ? targetOutletIds[0] : '__ALL__');
+    setCloudRecoveryNotice('');
+    try {
+      const m = await import('../../lib/supabase');
+      const res = await m.pullCloudRecoveryOutletsToDashboard(
+        cloudRecoveryResult.candidates,
+        targetOutletIds
+      );
+      if (res.pulledRecords > 0) {
+        StorageService.invalidateInspectionsCache();
+        reloadInspections(true);
+        reloadDamageHistory();
+        const pulledSet = new Set(
+          (targetOutletIds && targetOutletIds.length > 0
+            ? targetOutletIds
+            : cloudRecoveryResult.candidates.map((c) => c.outletId)
+          ).map((id) => resolveMigratedOutletId(id))
+        );
+        setCloudRecoveryResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                candidates: prev.candidates.filter(
+                  (c) => !pulledSet.has(resolveMigratedOutletId(c.outletId))
+                ),
+              }
+            : null
+        );
+        const msg = `Berhasil menarik ${res.pulledRecords} laporan Show dari ${res.pulledOutlets} outlet ke Dashboard Higienitas!`;
+        setCloudRecoveryNotice(msg);
+        setStatusMessage(msg);
+        setTimeout(() => setStatusMessage(''), 5000);
+      } else {
+        setCloudRecoveryNotice('Tidak ada data Show baru yang perlu ditarik.');
+      }
+    } catch {
+      setCloudRecoveryNotice('Gagal menarik data dari cloud ke Dashboard.');
+    } finally {
+      setIsPullingCloudRecovery(false);
+      setPullingCloudOutletId(null);
+    }
+  };
 
   // Filter laporan sesuai hak akses outlet (khusus Manager/Cleaner hanya menampilkan outlet masing-masing)
   const scopedInspections = useMemo(() => {
@@ -3207,13 +3334,36 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                     <AlertCircle className="w-6 h-6" />
                   </span>
                   <div>
-                    <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                    <div className="flex items-center space-x-2 flex-wrap gap-y-1.5">
                       <h4 className="font-black text-sm uppercase tracking-tight text-slate-900">
                         NOTIFIKASI OUTLET BELUM MENGERJAKAN CEKLIS TOILET HARI INI
                       </h4>
                       <span className="px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900 text-xs font-black border border-amber-300">
                         {unreportedList.length} OUTLET PENDING
                       </span>
+                      {isAdminOnly && (
+                        <button
+                          type="button"
+                          onClick={() => handleScanPendingCloudRecovery(true)}
+                          disabled={isScanningCloudRecovery}
+                          title="Khusus Admin: Cek submission cleaner di Cloud untuk outlet yang belum tercentang di Dashboard, lalu tarik selektif"
+                          className="px-3 py-1 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-[11px] font-black uppercase tracking-wide inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0"
+                        >
+                          {isScanningCloudRecovery ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudDownload className="w-3.5 h-3.5" />
+                          )}
+                          <span>Cek Cloud Ceklis</span>
+                          {cloudRecoveryResult &&
+                            cloudRecoveryResult.date === selectedDate &&
+                            cloudRecoveryResult.candidates.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-white/25 text-white font-black text-[10px] leading-none">
+                                {cloudRecoveryResult.candidates.length}
+                              </span>
+                            )}
+                        </button>
+                      )}
                     </div>
                     <p className="text-xs text-slate-600 font-medium mt-0.5">
                       Tanggal Laporan:{' '}
@@ -4060,35 +4210,63 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                           {[1, 2, 3, 4, 5].map((sNum) => {
                             const showInsp = getShowRecord(sNum, o.id, toiletType);
                             const hasSubmitted = Boolean(showInsp);
-                            const hasR = showInsp && Object.values(showInsp.checklist || {}).includes('R');
-                            const hasPhotos = Boolean(
-                              showInsp?.photos && Object.keys(showInsp.photos).length > 0
+                            const damagedKeys = showInsp
+                              ? Object.entries(showInsp.checklist || {})
+                                  .filter(([, val]) => val === 'R')
+                                  .map(([k]) => k)
+                              : [];
+                            const hasR = damagedKeys.length > 0;
+                            const hasDamagedPhotos = Boolean(
+                              hasR &&
+                                showInsp?.photos &&
+                                damagedKeys.some((k) => Boolean((showInsp.photos as any)?.[k]))
                             );
                             const unlocked = isShowUnlocked(sNum, o.id, toiletType);
 
                             return (
                               <td key={sNum} className="py-3 px-2 text-center font-black">
                                 {hasSubmitted ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDirectInspect(o.id, sNum, toiletType)}
-                                    className={`inline-flex items-center justify-center px-2.5 py-1 rounded-lg border text-xs font-bold space-x-1 cursor-pointer transition hover:scale-105 shadow-2xs ${
+                                  <div
+                                    className={`inline-flex items-center rounded-lg border text-xs font-bold shadow-2xs overflow-hidden ${
                                       hasR
                                         ? 'bg-rose-100 text-rose-800 border-rose-300'
                                         : 'bg-emerald-100 text-emerald-800 border-emerald-300'
                                     }`}
-                                    title={
-                                      hasR
-                                        ? `Show ${sNum}: Sudah Ceklis (Ada Temuan R) - Klik untuk lihat`
-                                        : `Show ${sNum}: Sudah Ceklis (Bersih) - Klik untuk lihat`
-                                    }
                                   >
-                                    <Check className="w-4 h-4 stroke-[3]" />
-                                    {hasR && <span className="text-[10px] font-black text-rose-700">R</span>}
-                                    {hasPhotos && (
-                                      <Camera className="w-3 h-3 text-sky-700 opacity-85" />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDirectInspect(o.id, sNum, toiletType)}
+                                      className="inline-flex items-center justify-center px-2 py-1 space-x-1 cursor-pointer transition hover:bg-black/5"
+                                      title={
+                                        hasR
+                                          ? `Show ${sNum}: Sudah Ceklis (Ada Temuan R) - Klik untuk lihat form`
+                                          : `Show ${sNum}: Sudah Ceklis (Bersih) - Klik untuk lihat form`
+                                      }
+                                    >
+                                      <Check className="w-4 h-4 stroke-[3]" />
+                                      {hasR && <span className="text-[10px] font-black text-rose-700">R</span>}
+                                    </button>
+                                    {hasDamagedPhotos && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setGalleryModalState({
+                                            isOpen: true,
+                                            outletId: o.id,
+                                            outletName: o.name,
+                                            toiletType,
+                                            showNumber: sNum,
+                                            damagedOnly: true,
+                                          });
+                                        }}
+                                        className="px-1.5 py-1 border-l border-rose-300/80 bg-rose-200/60 hover:bg-rose-200 text-rose-800 inline-flex items-center justify-center cursor-pointer transition"
+                                        title={`Lihat Foto Item Rusak (R) Show ${sNum}`}
+                                      >
+                                        <Camera className="w-3.5 h-3.5" />
+                                      </button>
                                     )}
-                                  </button>
+                                  </div>
                                 ) : (
                                   <button
                                     type="button"
@@ -4249,6 +4427,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           date={selectedDate}
           toiletType={galleryModalState.toiletType}
           initialShowNumber={galleryModalState.showNumber}
+          damagedOnly={Boolean(galleryModalState.damagedOnly)}
           recordsByShow={{
             1: getShowRecord(1, galleryModalState.outletId, galleryModalState.toiletType),
             2: getShowRecord(2, galleryModalState.outletId, galleryModalState.toiletType),
@@ -4782,6 +4961,281 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
               >
                 Selesai
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL KHUSUS ADMIN: CEK & TARIK DATA CEKLIS CLOUD SELEKTIF */}
+      {isAdminOnly && isCloudRecoveryModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 bg-gradient-to-r from-sky-50 via-white to-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="p-2.5 rounded-2xl bg-sky-600 text-white shadow-sm shrink-0">
+                  <CloudDownload className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black uppercase tracking-tight text-slate-900 truncate">
+                    Cek &amp; Tarik Data Ceklis dari Cloud (Khusus Admin)
+                  </h3>
+                  <p className="text-xs font-medium text-slate-600">
+                    Tanggal{' '}
+                    <strong className="text-slate-900">
+                      {cloudRecoveryResult?.date || cloudRecoveryDate}
+                    </strong>{' '}
+                    &bull; Memindai{' '}
+                    <strong className="text-slate-900">
+                      {cloudRecoveryResult?.scannedPendingOutlets ??
+                        unreportedList.length + partialList.length}{' '}
+                      outlet pending/sebagian
+                    </strong>{' '}
+                    (outlet lengkap 5/5 dilewati)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCloudRecoveryModalOpen(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-2.5 py-1 text-xs font-bold text-slate-700 shadow-2xs">
+                  <Calendar className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span className="text-[11px] font-extrabold text-slate-500">Tanggal:</span>
+                  <input
+                    type="date"
+                    value={cloudRecoveryDate}
+                    disabled={isScanningCloudRecovery || isPullingCloudRecovery}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      if (!nextDate) return;
+                      setCloudRecoveryDate(nextDate);
+                      handleScanPendingCloudRecovery(false, nextDate);
+                    }}
+                    className="text-xs font-black text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-500">Sumber:</span>
+                  {cloudRecoveryResult && cloudRecoveryResult.checkedSources.length > 0 ? (
+                    cloudRecoveryResult.checkedSources.map((src) => (
+                      <span
+                        key={src}
+                        className="px-2 py-0.5 rounded-lg bg-sky-100 border border-sky-200 text-sky-900 text-[10px] font-black"
+                      >
+                        {src}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {isScanningCloudRecovery ? 'Memeriksa server cloud...' : 'Siap dipindai'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleScanPendingCloudRecovery(false, cloudRecoveryDate)}
+                  disabled={isScanningCloudRecovery || isPullingCloudRecovery}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isScanningCloudRecovery ? 'animate-spin' : ''}`}
+                  />
+                  <span>Pindai Ulang</span>
+                </button>
+
+                {cloudRecoveryResult && cloudRecoveryResult.candidates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handlePullCloudRecovery()}
+                    disabled={isPullingCloudRecovery || isScanningCloudRecovery}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                  >
+                    {pullingCloudOutletId === '__ALL__' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudDownload className="w-3.5 h-3.5" />
+                    )}
+                    <span>Tarik Semua ({cloudRecoveryResult.candidates.length} Outlet)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {cloudRecoveryNotice && (
+              <div className="mx-5 mt-3 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{cloudRecoveryNotice}</span>
+              </div>
+            )}
+
+            {cloudRecoveryResult && cloudRecoveryResult.candidates.length > 3 && (
+              <div className="px-5 pt-3">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={cloudRecoverySearch}
+                    onChange={(e) => setCloudRecoverySearch(e.target.value)}
+                    placeholder="Cari nama outlet yang ditemukan di cloud..."
+                    className="w-full pl-9 pr-8 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {isScanningCloudRecovery ? (
+                <div className="py-12 flex flex-col items-center justify-center text-center gap-3">
+                  <Loader2 className="w-8 h-8 text-sky-600 animate-spin" />
+                  <div>
+                    <p className="text-sm font-black text-slate-900">
+                      Memindai kiriman cleaner di Cloud...
+                    </p>
+                    <p className="text-xs font-medium text-slate-500 mt-0.5">
+                      Hanya mengecek outlet yang belum tercentang lengkap di Dashboard.
+                    </p>
+                  </div>
+                </div>
+              ) : !cloudRecoveryResult || cloudRecoveryResult.candidates.length === 0 ? (
+                <div className="py-10 px-4 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                  <p className="text-sm font-black text-slate-900">
+                    Tidak Ada Data Tersangkut di Cloud
+                  </p>
+                  <p className="text-xs font-medium text-slate-600 max-w-md mx-auto">
+                    Seluruh outlet yang berstatus Pending atau Sebagian pada tanggal{' '}
+                    <strong>{cloudRecoveryResult?.date || cloudRecoveryDate}</strong> memang belum memiliki kiriman Show tambahan di Cloud
+                    (kemungkinan cleaner belum mengisi atau perangkat cleaner masih offline).
+                  </p>
+                </div>
+              ) : (
+                (() => {
+                  const q = cloudRecoverySearch.trim().toLowerCase();
+                  const visibleCandidates = cloudRecoveryResult.candidates.filter((cand) => {
+                    if (!q) return true;
+                    const outletObj = outlets.find(
+                      (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(cand.outletId)
+                    );
+                    const areaName =
+                      areas.find((a) => a.id === outletObj?.areaId)?.name || '';
+                    return (
+                      (outletObj?.name || cand.outletId).toLowerCase().includes(q) ||
+                      areaName.toLowerCase().includes(q)
+                    );
+                  });
+
+                  if (visibleCandidates.length === 0) {
+                    return (
+                      <div className="py-8 text-center text-xs font-semibold text-slate-500">
+                        Outlet tidak ditemukan dengan kata kunci "{cloudRecoverySearch}".
+                      </div>
+                    );
+                  }
+
+                  return visibleCandidates.map((cand) => {
+                    const outletObj = outlets.find(
+                      (o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(cand.outletId)
+                    );
+                    const outletName = outletObj?.name || cand.outletId;
+                    const areaName =
+                      areas.find((a) => a.id === outletObj?.areaId)?.name || 'Belum Masuk Area';
+                    const isThisPulling =
+                      isPullingCloudRecovery &&
+                      (pullingCloudOutletId === cand.outletId ||
+                        pullingCloudOutletId === '__ALL__');
+
+                    return (
+                      <div
+                        key={cand.outletId}
+                        className="p-4 rounded-2xl bg-white border border-sky-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="text-xs font-black text-slate-900">{outletName}</h4>
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-bold">
+                              {areaName}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-100 text-sky-900 text-[10px] font-black border border-sky-200">
+                              {cand.missingInDashboardCount} Show Siap Ditarik
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {cand.showsSummary.map((sh) => (
+                              <span
+                                key={`${sh.showNumber}-${sh.type}`}
+                                className="px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold"
+                              >
+                                Show {sh.showNumber} ({sh.type}) &bull; {sh.time}
+                              </span>
+                            ))}
+                          </div>
+
+                          <p className="text-[11px] font-medium text-slate-500">
+                            Petugas:{' '}
+                            <strong className="text-slate-700">
+                              {cand.inspectorNames.join(', ') || 'Cinema Staff'}
+                            </strong>{' '}
+                            &bull; Ditemukan di: {cand.sources.join(', ')}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handlePullCloudRecovery([cand.outletId])}
+                          disabled={isPullingCloudRecovery}
+                          className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer"
+                        >
+                          {isThisPulling ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudDownload className="w-3.5 h-3.5" />
+                          )}
+                          <span>Tarik ke Dashboard</span>
+                        </button>
+                      </div>
+                    );
+                  });
+                })()
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[11px] font-semibold text-slate-500">
+                Hanya outlet bermasalah/belum tercentang yang ditarik.
+              </span>
+              <div className="flex items-center gap-2">
+                {cloudRecoveryDate !== selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDateChange(cloudRecoveryDate);
+                      setIsCloudRecoveryModalOpen(false);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-extrabold cursor-pointer transition"
+                  >
+                    Buka {cloudRecoveryDate} di Dashboard
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsCloudRecoveryModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer transition"
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
           </div>
         </div>

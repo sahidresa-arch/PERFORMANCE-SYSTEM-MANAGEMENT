@@ -32,6 +32,7 @@ interface InspectionPhotoGalleryModalProps {
   toiletType: 'Pria' | 'Wanita';
   initialShowNumber: number;
   recordsByShow: { [showNum: number]: ToiletInspectionRecord | undefined };
+  damagedOnly?: boolean;
 }
 
 export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalProps> = ({
@@ -42,6 +43,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
   toiletType,
   initialShowNumber,
   recordsByShow,
+  damagedOnly = false,
 }) => {
   const [activeShow, setActiveShow] = useState<number>(initialShowNumber || 1);
   const [zoomedIndex, setZoomedIndex] = useState<number | null>(null);
@@ -56,6 +58,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
   const activeRecord = recordsByShow[activeShow];
 
   const generalPhotoItem = useMemo(() => {
+    if (damagedOnly) return null;
     const photo = activeRecord?.photos?.general;
     if (!photo) return null;
     const safeThumb = isSafeImageUrl(photo.thumbnailUrl)
@@ -79,7 +82,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
       safeFull,
       safeDriveLink,
     };
-  }, [activeRecord]);
+  }, [activeRecord, damagedOnly]);
 
   const itemsWithMeta = useMemo(() => {
     const all = CHECKLIST_ITEMS.map((ci, idx) => {
@@ -110,13 +113,17 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
       };
     });
 
+    if (damagedOnly) {
+      return all.filter((item) => item.status === 'R');
+    }
+
     // If this record uses the new General Toilet + Rusak-only mode (or only has sparse photos),
     // show items that have a photo OR are marked R (Rusak) so the gallery stays clean.
     if (generalPhotoItem) {
       return all.filter((item) => Boolean(item.safeThumb || item.safeFull || item.status === 'R'));
     }
     return all;
-  }, [activeRecord, toiletType, generalPhotoItem]);
+  }, [activeRecord, toiletType, generalPhotoItem, damagedOnly]);
 
   const zoomableEntries = useMemo(() => {
     const list: Array<{
@@ -154,7 +161,15 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
 
   if (!isOpen) return null;
 
-  const photoCount = activeRecord?.photos ? Object.keys(activeRecord.photos).length : 0;
+  const countPhotosForRecord = (rec?: ToiletInspectionRecord): number => {
+    if (!rec?.photos) return 0;
+    if (!damagedOnly) return Object.keys(rec.photos).length;
+    return Object.entries(rec.checklist || {}).filter(
+      ([k, val]) => val === 'R' && Boolean((rec.photos as any)?.[k])
+    ).length;
+  };
+
+  const photoCount = countPhotosForRecord(activeRecord);
   const zoomedItem = zoomedIndex !== null ? zoomableEntries[zoomedIndex] : null;
 
   const openZoomByKey = (key: string) => {
@@ -168,15 +183,17 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
         {/* Header */}
         <div className="px-5 py-4 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="p-2.5 rounded-2xl bg-amber-500 text-white shrink-0">
+            <div className={`p-2.5 rounded-2xl text-white shrink-0 ${damagedOnly ? 'bg-rose-600' : 'bg-amber-500'}`}>
               <Camera className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-black uppercase tracking-tight truncate">
-                Galeri Foto Inspeksi — {outletName}
+                {damagedOnly
+                  ? `Foto Item Rusak (R) — ${outletName}`
+                  : `Galeri Foto Inspeksi — ${outletName}`}
               </h3>
               <p className="text-[11px] text-slate-300 font-medium truncate">
-                {toiletType === 'Pria' ? '🚹 Toilet Pria' : '🚺 Toilet Wanita'} • Tanggal {date} • Show {activeShow} ({photoCount} Foto)
+                {toiletType === 'Pria' ? '🚹 Toilet Pria' : '🚺 Toilet Wanita'} • Tanggal {date} • Show {activeShow} ({photoCount} Foto{damagedOnly ? ' Rusak' : ''})
               </p>
             </div>
           </div>
@@ -194,7 +211,7 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
           <div className="flex flex-wrap items-center gap-1.5">
             {[1, 2, 3, 4, 5].map((sh) => {
               const rec = recordsByShow[sh];
-              const cnt = rec?.photos ? Object.keys(rec.photos).length : 0;
+              const cnt = countPhotosForRecord(rec);
               const isAct = activeShow === sh;
               return (
                 <button
@@ -300,9 +317,11 @@ export const InspectionPhotoGalleryModal: React.FC<InspectionPhotoGalleryModalPr
                 </div>
               )}
 
-              {itemsWithMeta.length === 0 && generalPhotoItem ? (
+              {itemsWithMeta.length === 0 && (generalPhotoItem || damagedOnly) ? (
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs font-bold text-slate-600">
-                  Seluruh titik ceklis pada Show {activeShow} tidak memiliki temuan rusak (R) yang perlu difoto terpisah.
+                  {damagedOnly
+                    ? `Tidak ada item rusak (R) pada Show ${activeShow} (${toiletType}).`
+                    : `Seluruh titik ceklis pada Show ${activeShow} tidak memiliki temuan rusak (R) yang perlu difoto terpisah.`}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">

@@ -698,6 +698,8 @@ function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAsset
 // Semua fitur (sales, baking, okupansi, card inspection) murni orisinal tanpa data dummy palsu.
 
 let inMemoryCurrentUser: User | null = null;
+let inMemoryUsersList: User[] | null = null;
+const inMemoryStorageFallback = new Map<string, string>();
 
 function reclaimRedundantLocalStorageSpace(): void {
   try {
@@ -718,7 +720,8 @@ function reclaimRedundantLocalStorageSpace(): void {
         k &&
         k.startsWith('cinema_xxi_occupancy_') &&
         !k.startsWith('cinema_xxi_occupancy_records_') &&
-        k !== 'cinema_xxi_occupancy_manifest'
+        k !== 'cinema_xxi_occupancy_manifest' &&
+        !k.startsWith('cinema_xxi_occupancy_local_save_ts_')
       ) {
         keysToRemove.push(k);
       }
@@ -728,6 +731,62 @@ function reclaimRedundantLocalStorageSpace(): void {
     }
   } catch {
     // ignore
+  }
+}
+
+export function safeGetLocalStorageItem(key: string): string | null {
+  if (inMemoryStorageFallback.has(key)) {
+    return inMemoryStorageFallback.get(key) ?? null;
+  }
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeRemoveLocalStorageItem(key: string): void {
+  inMemoryStorageFallback.delete(key);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+export function safeSetLocalStorageItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    inMemoryStorageFallback.delete(key);
+    return true;
+  } catch {
+    reclaimRedundantLocalStorageSpace();
+    try {
+      localStorage.setItem(key, value);
+      inMemoryStorageFallback.delete(key);
+      return true;
+    } catch {
+      try {
+        localStorage.removeItem(RECENT_SALES_KEY);
+        localStorage.removeItem(RECENT_INSPECTIONS_KEY);
+        if (key !== KEYS.USERS_LIST) {
+          localStorage.removeItem(KEYS.USERS_LIST);
+        }
+        if (key !== KEYS.MOVIES) {
+          localStorage.removeItem(KEYS.MOVIES);
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        localStorage.setItem(key, value);
+        inMemoryStorageFallback.delete(key);
+        return true;
+      } catch {
+        inMemoryStorageFallback.set(key, value);
+        return false;
+      }
+    }
   }
 }
 
@@ -762,7 +821,7 @@ export const StorageService = {
         ? DEFAULT_SUPABASE_ANON_KEY
         : rawEnvKey;
 
-    const raw = localStorage.getItem(KEYS.CONFIG);
+    const raw = safeGetLocalStorageItem(KEYS.CONFIG);
     let config: SystemConfig = {
       supabaseUrl: envSupabaseUrl,
       supabaseAnonKey: envSupabaseAnonKey,
@@ -776,30 +835,32 @@ export const StorageService = {
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
-        const cleanedStoredUrl = sanitizeSupabaseUrl(parsed.supabaseUrl || '');
-        const isOldUrl =
-          !cleanedStoredUrl || cleanedStoredUrl.includes('ctwzvxjjorrczwtcbote');
-        const resolvedUrl = isOldUrl ? envSupabaseUrl : cleanedStoredUrl;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const cleanedStoredUrl = sanitizeSupabaseUrl(parsed.supabaseUrl || '');
+          const isOldUrl =
+            !cleanedStoredUrl || cleanedStoredUrl.includes('ctwzvxjjorrczwtcbote');
+          const resolvedUrl = isOldUrl ? envSupabaseUrl : cleanedStoredUrl;
 
-        const storedKey = (parsed.supabaseAnonKey || '').trim();
-        const isOldKey =
-          !storedKey ||
-          storedKey.includes('2UV0MOXUy0C5NqWsXaxhtg') ||
-          storedKey.includes('VITE_SUPABASE_URL') ||
-          isOldUrl;
-        const resolvedAnonKey = isOldKey ? envSupabaseAnonKey : storedKey;
+          const storedKey = (parsed.supabaseAnonKey || '').trim();
+          const isOldKey =
+            !storedKey ||
+            storedKey.includes('2UV0MOXUy0C5NqWsXaxhtg') ||
+            storedKey.includes('VITE_SUPABASE_URL') ||
+            isOldUrl;
+          const resolvedAnonKey = isOldKey ? envSupabaseAnonKey : storedKey;
 
-        config = {
-          ...config,
-          ...parsed,
-          mistralApiKey: parsed.mistralApiKey || envMistralKey,
-          supabaseUrl: resolvedUrl,
-          supabaseAnonKey: resolvedAnonKey,
-          supabaseConnected: Boolean(resolvedUrl && resolvedAnonKey),
-        };
+          config = {
+            ...config,
+            ...parsed,
+            mistralApiKey: parsed.mistralApiKey || envMistralKey,
+            supabaseUrl: resolvedUrl,
+            supabaseAnonKey: resolvedAnonKey,
+            supabaseConnected: Boolean(resolvedUrl && resolvedAnonKey),
+          };
 
-        if (isOldUrl || isOldKey || parsed.supabaseUrl !== resolvedUrl || parsed.supabaseAnonKey !== resolvedAnonKey) {
-          localStorage.setItem(KEYS.CONFIG, JSON.stringify(config));
+          if (isOldUrl || isOldKey || parsed.supabaseUrl !== resolvedUrl || parsed.supabaseAnonKey !== resolvedAnonKey) {
+            safeSetLocalStorageItem(KEYS.CONFIG, JSON.stringify(config));
+          }
         }
       } catch {
         // use default
@@ -819,7 +880,7 @@ export const StorageService = {
     if (updated.mistralApiKey && updated.mistralApiKey.trim()) {
       updated.ocrProvider = 'mistral';
     }
-    localStorage.setItem(KEYS.CONFIG, JSON.stringify(updated));
+    safeSetLocalStorageItem(KEYS.CONFIG, JSON.stringify(updated));
     this.broadcastChange('config');
 
     // Sync global config to Supabase if connected
@@ -832,12 +893,7 @@ export const StorageService = {
 
   // Auth User Session
   getCurrentUser(): User | null {
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(KEYS.USER);
-    } catch {
-      raw = null;
-    }
+    let raw: string | null = safeGetLocalStorageItem(KEYS.USER);
     if (!raw || raw === 'null') {
       try {
         raw = sessionStorage.getItem(KEYS.USER);
@@ -850,6 +906,15 @@ export const StorageService = {
     }
     try {
       const parsed = JSON.parse(raw);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        !parsed.username ||
+        !parsed.role
+      ) {
+        return inMemoryCurrentUser;
+      }
       inMemoryCurrentUser = parsed;
       return parsed;
     } catch {
@@ -861,36 +926,16 @@ export const StorageService = {
     inMemoryCurrentUser = user;
     if (user) {
       const serialized = JSON.stringify(user);
-      try {
-        localStorage.setItem(KEYS.USER, serialized);
-      } catch {
-        reclaimRedundantLocalStorageSpace();
+      const saved = safeSetLocalStorageItem(KEYS.USER, serialized);
+      if (!saved) {
         try {
-          localStorage.setItem(KEYS.USER, serialized);
+          sessionStorage.setItem(KEYS.USER, serialized);
         } catch {
-          try {
-            localStorage.removeItem(RECENT_SALES_KEY);
-            localStorage.removeItem(RECENT_INSPECTIONS_KEY);
-          } catch {
-            // ignore
-          }
-          try {
-            localStorage.setItem(KEYS.USER, serialized);
-          } catch {
-            try {
-              sessionStorage.setItem(KEYS.USER, serialized);
-            } catch {
-              // In-memory session keeps login working even when browser storage is full
-            }
-          }
+          // In-memory session keeps login working even when browser storage is full
         }
       }
     } else {
-      try {
-        localStorage.removeItem(KEYS.USER);
-      } catch {
-        // ignore
-      }
+      safeRemoveLocalStorageItem(KEYS.USER);
       try {
         sessionStorage.removeItem(KEYS.USER);
       } catch {
@@ -918,17 +963,34 @@ export const StorageService = {
   getUsersList(): User[] {
     const SYNC_VERSION_KEY = 'cinema_xxi_users_synced_v5_admin123';
     const CLASS_V3_USER_KEY = 'cinema_xxi_users_class_v3_migrated';
-    const isSynced = localStorage.getItem(SYNC_VERSION_KEY);
+    let isSynced: string | null = null;
+    try {
+      isSynced = localStorage.getItem(SYNC_VERSION_KEY);
+    } catch {
+      isSynced = null;
+    }
     if (!isSynced) {
-      localStorage.setItem(SYNC_VERSION_KEY, 'true');
-      localStorage.setItem(CLASS_V3_USER_KEY, 'true');
+      safeSetLocalStorageItem(SYNC_VERSION_KEY, 'true');
+      safeSetLocalStorageItem(CLASS_V3_USER_KEY, 'true');
       return this.resetUsersToDefault();
     }
 
-    const isClassV3Migrated = localStorage.getItem(CLASS_V3_USER_KEY) === 'true';
-    const raw = localStorage.getItem(KEYS.USERS_LIST);
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
-    const deletedIds: string[] = deletedRaw ? JSON.parse(deletedRaw) : [];
+    let isClassV3Migrated = false;
+    let raw: string | null = null;
+    let deletedRaw: string | null = null;
+    try {
+      isClassV3Migrated = localStorage.getItem(CLASS_V3_USER_KEY) === 'true';
+      raw = localStorage.getItem(KEYS.USERS_LIST);
+      deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
+    } catch {
+      // ignore storage read error
+    }
+    let deletedIds: string[] = [];
+    try {
+      deletedIds = deletedRaw ? JSON.parse(deletedRaw) : [];
+    } catch {
+      deletedIds = [];
+    }
 
     const buildDedupedInitial = () => {
       const seenIds = new Set<string>();
@@ -945,10 +1007,11 @@ export const StorageService = {
     };
 
     if (!raw) {
-      const initList = buildDedupedInitial();
-      localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(initList));
-      localStorage.setItem(CLASS_V3_USER_KEY, 'true');
-      return initList;
+      const baseList = inMemoryUsersList && inMemoryUsersList.length > 0 ? inMemoryUsersList : buildDedupedInitial();
+      inMemoryUsersList = baseList;
+      safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(baseList));
+      safeSetLocalStorageItem(CLASS_V3_USER_KEY, 'true');
+      return baseList;
     }
 
     try {
@@ -987,6 +1050,17 @@ export const StorageService = {
           }
           if (matchingInit?.allowedMenuGroups && u.allowedMenuGroups === undefined) {
             u.allowedMenuGroups = matchingInit.allowedMenuGroups;
+            changed = true;
+          } else if (
+            matchingInit?.allowedMenuGroups &&
+            matchingInit.allowedMenuGroups.length === 2 &&
+            matchingInit.allowedMenuGroups.includes('inspection') &&
+            matchingInit.allowedMenuGroups.includes('maintenance') &&
+            Array.isArray(u.allowedMenuGroups) &&
+            u.allowedMenuGroups.length === 1 &&
+            u.allowedMenuGroups[0] === 'inspection'
+          ) {
+            u.allowedMenuGroups = [...matchingInit.allowedMenuGroups];
             changed = true;
           }
 
@@ -1027,27 +1101,34 @@ export const StorageService = {
         }
       });
 
+      inMemoryUsersList = cleanedList;
       if (changed || !isClassV3Migrated) {
-        localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(cleanedList));
-        localStorage.setItem(CLASS_V3_USER_KEY, 'true');
+        safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(cleanedList));
+        safeSetLocalStorageItem(CLASS_V3_USER_KEY, 'true');
       }
 
       return cleanedList;
     } catch {
-      const initList = buildDedupedInitial();
-      localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(initList));
-      localStorage.setItem(CLASS_V3_USER_KEY, 'true');
+      const initList = inMemoryUsersList && inMemoryUsersList.length > 0 ? inMemoryUsersList : buildDedupedInitial();
+      inMemoryUsersList = initList;
+      safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(initList));
+      safeSetLocalStorageItem(CLASS_V3_USER_KEY, 'true');
       return initList;
     }
   },
 
   saveUser(user: User): User[] {
     // If a user is re-saved, remove them from deletedIds list if present
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
-    let deletedIds: string[] = deletedRaw ? JSON.parse(deletedRaw) : [];
+    let deletedIds: string[] = [];
+    try {
+      const deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
+      deletedIds = deletedRaw ? JSON.parse(deletedRaw) : [];
+    } catch {
+      deletedIds = [];
+    }
     if (deletedIds.length > 0) {
       deletedIds = deletedIds.filter((id) => id !== user.id && id !== user.username);
-      localStorage.setItem('cinema_xxi_deleted_user_ids', JSON.stringify(deletedIds));
+      safeSetLocalStorageItem('cinema_xxi_deleted_user_ids', JSON.stringify(deletedIds));
     }
 
     const nowIso = new Date().toISOString();
@@ -1087,7 +1168,7 @@ export const StorageService = {
           classMigratedV3: true,
           ...({ updatedAt: nowIso } as any),
         };
-        localStorage.setItem(KEYS.OUTLETS, JSON.stringify(outletsList));
+        safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(outletsList));
         this.broadcastChange('outlets');
         import('./supabase')
           .then((m) => {
@@ -1099,7 +1180,8 @@ export const StorageService = {
       }
     }
 
-    localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(list));
+    inMemoryUsersList = list;
+    safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(list));
     this.broadcastChange('users');
 
     import('./supabase')
@@ -1118,18 +1200,24 @@ export const StorageService = {
     const targetUser = currentList.find((u) => u.id === userId || u.username === userId);
 
     // Track deleted IDs in localStorage so getUsersList will not restore them from INITIAL_USERS
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
-    const deletedIds: string[] = deletedRaw ? JSON.parse(deletedRaw) : [];
+    let deletedIds: string[] = [];
+    try {
+      const deletedRaw = localStorage.getItem('cinema_xxi_deleted_user_ids');
+      deletedIds = deletedRaw ? JSON.parse(deletedRaw) : [];
+    } catch {
+      deletedIds = [];
+    }
     if (targetUser) {
       if (!deletedIds.includes(targetUser.id)) deletedIds.push(targetUser.id);
       if (!deletedIds.includes(targetUser.username)) deletedIds.push(targetUser.username);
     } else {
       if (!deletedIds.includes(userId)) deletedIds.push(userId);
     }
-    localStorage.setItem('cinema_xxi_deleted_user_ids', JSON.stringify(deletedIds));
+    safeSetLocalStorageItem('cinema_xxi_deleted_user_ids', JSON.stringify(deletedIds));
 
     const list = currentList.filter((u) => u.id !== userId && u.username !== userId);
-    localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(list));
+    inMemoryUsersList = list;
+    safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(list));
     this.broadcastChange('users');
 
     import('./supabase')
@@ -1144,9 +1232,13 @@ export const StorageService = {
   },
 
   resetUsersToDefault(): User[] {
-    localStorage.removeItem('cinema_xxi_deleted_user_ids');
-    localStorage.setItem('cinema_xxi_users_synced_v5_admin123', 'true');
-    localStorage.setItem('cinema_xxi_users_class_v3_migrated', 'true');
+    try {
+      localStorage.removeItem('cinema_xxi_deleted_user_ids');
+    } catch {
+      // ignore
+    }
+    safeSetLocalStorageItem('cinema_xxi_users_synced_v5_admin123', 'true');
+    safeSetLocalStorageItem('cinema_xxi_users_class_v3_migrated', 'true');
     const seenIds = new Set<string>();
     const seenUsernames = new Set<string>();
     const deduped: User[] = [];
@@ -1163,22 +1255,24 @@ export const StorageService = {
       }
     });
 
-    localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(deduped));
+    inMemoryUsersList = deduped;
+    safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(deduped));
     this.broadcastChange('users');
     return deduped;
   },
 
   // Areas
   getAreas(): Area[] {
-    const syncedV2 = localStorage.getItem('cinema_xxi_areas_synced_v2_db');
-    const raw = localStorage.getItem(KEYS.AREAS);
+    const syncedV2 = safeGetLocalStorageItem('cinema_xxi_areas_synced_v2_db');
+    const raw = safeGetLocalStorageItem(KEYS.AREAS);
     if (!raw || !syncedV2) {
-      localStorage.setItem(KEYS.AREAS, JSON.stringify(INITIAL_AREAS));
-      localStorage.setItem('cinema_xxi_areas_synced_v2_db', 'true');
+      safeSetLocalStorageItem(KEYS.AREAS, JSON.stringify(INITIAL_AREAS));
+      safeSetLocalStorageItem('cinema_xxi_areas_synced_v2_db', 'true');
       return INITIAL_AREAS;
     }
     try {
       const stored: Area[] = JSON.parse(raw);
+      if (!Array.isArray(stored)) return INITIAL_AREAS;
       const updated = stored.map((sa) => {
         const init = INITIAL_AREAS.find((ia) => ia.id === sa.id);
         if (init) {
@@ -1213,8 +1307,8 @@ export const StorageService = {
     } else {
       list.push(updatedArea);
     }
-    localStorage.setItem(KEYS.AREAS, JSON.stringify(list));
-    localStorage.setItem('cinema_xxi_areas_synced_v2_db', 'true');
+    safeSetLocalStorageItem(KEYS.AREAS, JSON.stringify(list));
+    safeSetLocalStorageItem('cinema_xxi_areas_synced_v2_db', 'true');
     this.broadcastChange('areas');
 
     import('./supabase')
@@ -1230,18 +1324,21 @@ export const StorageService = {
 
   // Outlets
   getOutlets(): Outlet[] {
-    const syncedOutletsV2 = localStorage.getItem('cinema_xxi_outlets_target_synced_v2_db');
-    const classMigratedV3 = localStorage.getItem('cinema_xxi_outlets_class_v3_migrated') === 'true';
-    const raw = localStorage.getItem(KEYS.OUTLETS);
+    const syncedOutletsV2 = safeGetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db');
+    const classMigratedV3 = safeGetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated') === 'true';
+    const raw = safeGetLocalStorageItem(KEYS.OUTLETS);
     if (!raw) {
       const seeded = INITIAL_OUTLETS.map((io) => ({ ...io, classMigratedV3: true }));
-      localStorage.setItem(KEYS.OUTLETS, JSON.stringify(seeded));
-      localStorage.setItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
-      localStorage.setItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+      safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(seeded));
+      safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
+      safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
       return seeded;
     }
     try {
       const stored: Outlet[] = JSON.parse(raw);
+      if (!Array.isArray(stored)) {
+        throw new Error('Invalid outlets payload');
+      }
       let didMigrateClass = false;
       let didBackfillAddress = false;
       // Synchronize studios, targetHead, umr, address, and class v3 from INITIAL_OUTLETS while preserving user edits
@@ -1283,9 +1380,9 @@ export const StorageService = {
           !['premiere-cibinong-xxi', 'premiere-living-world-kota-wisata-xxi', 'premiere-aeon-sentul-xxi'].includes(o.id)
       );
       if (!syncedOutletsV2 || !classMigratedV3 || didMigrateClass || didBackfillAddress || finalOutlets.length !== stored.length) {
-        localStorage.setItem(KEYS.OUTLETS, JSON.stringify(finalOutlets));
-        localStorage.setItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
-        localStorage.setItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+        safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(finalOutlets));
+        safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
+        safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
         if (didMigrateClass) {
           import('./supabase')
             .then((m) => {
@@ -1302,9 +1399,9 @@ export const StorageService = {
         (o) =>
           !['premiere-cibinong-xxi', 'premiere-living-world-kota-wisata-xxi', 'premiere-aeon-sentul-xxi'].includes(o.id)
       ).map((io) => ({ ...io, classMigratedV3: true }));
-      localStorage.setItem(KEYS.OUTLETS, JSON.stringify(cleanInit));
-      localStorage.setItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
-      localStorage.setItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+      safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(cleanInit));
+      safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
+      safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
       return cleanInit;
     }
   },
@@ -1323,7 +1420,7 @@ export const StorageService = {
     } else {
       list.push(updatedOutlet);
     }
-    localStorage.setItem(KEYS.OUTLETS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(list));
     this.broadcastChange('outlets');
 
     // Sync class to any users assigned to this outlet
@@ -1342,7 +1439,8 @@ export const StorageService = {
         }
       });
       if (usersUpdated) {
-        localStorage.setItem(KEYS.USERS_LIST, JSON.stringify(usersList));
+        inMemoryUsersList = usersList;
+        safeSetLocalStorageItem(KEYS.USERS_LIST, JSON.stringify(usersList));
         this.broadcastChange('users');
         import('./supabase')
           .then((m) => {
@@ -1367,7 +1465,7 @@ export const StorageService = {
 
   deleteOutlet(outletId: string): Outlet[] {
     const list = this.getOutlets().filter((o) => o.id !== outletId);
-    localStorage.setItem(KEYS.OUTLETS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(list));
     this.broadcastChange('outlets');
 
     import('./supabase')
@@ -1548,9 +1646,9 @@ export const StorageService = {
       }
     };
 
-    const primaryOverrides = parseSafe(localStorage.getItem(USER_SALES_OVERRIDES_KEY));
-    const recentProtected = parseSafe(localStorage.getItem(RECENT_SALES_KEY));
-    const legacySales = parseSafe(localStorage.getItem(KEYS.SALES));
+    const primaryOverrides = parseSafe(safeGetLocalStorageItem(USER_SALES_OVERRIDES_KEY));
+    const recentProtected = parseSafe(safeGetLocalStorageItem(RECENT_SALES_KEY));
+    const legacySales = parseSafe(safeGetLocalStorageItem(KEYS.SALES));
     let sessionList: DailySalesRecord[] = [];
     try {
       sessionList = parseSafe(sessionStorage.getItem('cinema_xxi_recent_sales_session'));
@@ -1793,12 +1891,13 @@ export const StorageService = {
 
   // Baking Sales
   getBakingSales(): BakingSaleRecord[] {
-    const raw = localStorage.getItem(KEYS.BAKING);
+    const raw = safeGetLocalStorageItem(KEYS.BAKING);
     if (!raw) {
       return [];
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -2017,9 +2116,9 @@ export const StorageService = {
       }
     };
 
-    const primaryList = parseSafe(localStorage.getItem(KEYS.INSPECTION));
-    const recentProtectedList = parseSafe(localStorage.getItem(RECENT_INSPECTIONS_KEY));
-    const overrideList = parseSafe(localStorage.getItem('cinema_xxi_user_inspections_overrides'));
+    const primaryList = parseSafe(safeGetLocalStorageItem(KEYS.INSPECTION));
+    const recentProtectedList = parseSafe(safeGetLocalStorageItem(RECENT_INSPECTIONS_KEY));
+    const overrideList = parseSafe(safeGetLocalStorageItem('cinema_xxi_user_inspections_overrides'));
     let sessionList: ToiletInspectionRecord[] = [];
     try {
       sessionList = parseSafe(sessionStorage.getItem('cinema_xxi_toilet_inspections_session'));
@@ -2128,12 +2227,13 @@ export const StorageService = {
 
   // Movie Screening History
   getMovieHistory(): MovieScreeningRecord[] {
-    const raw = localStorage.getItem(KEYS.MOVIES);
+    const raw = safeGetLocalStorageItem(KEYS.MOVIES);
     if (!raw) {
       return [];
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -2147,7 +2247,7 @@ export const StorageService = {
     } else {
       list.unshift(record);
     }
-    localStorage.setItem(KEYS.MOVIES, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.MOVIES, JSON.stringify(list));
     this.broadcastChange('movies');
     return record;
   },
@@ -2604,13 +2704,14 @@ export const StorageService = {
     [cleanTitle: string]: 'Action' | 'Drama' | 'Horror' | 'Comedy' | 'Family' | 'Religion' | 'Animation' | 'Thriller' | 'Romance' | 'Sci-Fi' | 'Adventure' | 'Fantasy' | 'Biography';
   } {
     if (cachedGenreRegistry) return cachedGenreRegistry;
-    const raw = localStorage.getItem(KEYS.GENRE_REGISTRY);
+    const raw = safeGetLocalStorageItem(KEYS.GENRE_REGISTRY);
     if (!raw) {
       cachedGenreRegistry = {};
       return cachedGenreRegistry;
     }
     try {
-      cachedGenreRegistry = JSON.parse(raw) || {};
+      const parsed = JSON.parse(raw);
+      cachedGenreRegistry = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
       return cachedGenreRegistry!;
     } catch {
       cachedGenreRegistry = {};
@@ -3407,7 +3508,7 @@ export const StorageService = {
 
   // Outlet Administration
   getOutletAdministrations(): OutletAdministrationRecord[] {
-    const raw = localStorage.getItem(KEYS.ADMINISTRATION);
+    const raw = safeGetLocalStorageItem(KEYS.ADMINISTRATION);
     if (!raw) {
       const defaults: OutletAdministrationRecord[] = [
         {
@@ -3433,11 +3534,12 @@ export const StorageService = {
           updatedAt: '2026-10-09',
         },
       ];
-      localStorage.setItem(KEYS.ADMINISTRATION, JSON.stringify(defaults));
+      safeSetLocalStorageItem(KEYS.ADMINISTRATION, JSON.stringify(defaults));
       return defaults;
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -3457,7 +3559,7 @@ export const StorageService = {
         updatedAt: new Date().toISOString().split('T')[0],
       });
     }
-    localStorage.setItem(KEYS.ADMINISTRATION, JSON.stringify(records));
+    safeSetLocalStorageItem(KEYS.ADMINISTRATION, JSON.stringify(records));
     this.broadcastChange('administration');
 
     import('./supabase')
@@ -3471,7 +3573,7 @@ export const StorageService = {
 
   // BOPO Records
   getBopoRecords(): BopoRecord[] {
-    const raw = localStorage.getItem(KEYS.BOPO);
+    const raw = safeGetLocalStorageItem(KEYS.BOPO);
     if (!raw) {
       const defaults: BopoRecord[] = [
         {
@@ -3505,11 +3607,12 @@ export const StorageService = {
           updatedAt: '2026-10-09',
         },
       ];
-      localStorage.setItem(KEYS.BOPO, JSON.stringify(defaults));
+      safeSetLocalStorageItem(KEYS.BOPO, JSON.stringify(defaults));
       return defaults;
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -3529,7 +3632,7 @@ export const StorageService = {
         updatedAt: new Date().toISOString().split('T')[0],
       });
     }
-    localStorage.setItem(KEYS.BOPO, JSON.stringify(records));
+    safeSetLocalStorageItem(KEYS.BOPO, JSON.stringify(records));
     this.broadcastChange('bopo');
 
     import('./supabase')
@@ -3543,7 +3646,7 @@ export const StorageService = {
 
   // Employees (HC Area)
   getEmployees(): Employee[] {
-    const raw = localStorage.getItem(KEYS.EMPLOYEES);
+    const raw = safeGetLocalStorageItem(KEYS.EMPLOYEES);
     const sawanganEmployees: Employee[] = [
       { id: 'saw_1', nik: '00000007464', name: 'Wisnu Saputra', jabatan: 'Cinema Assistant Manager', divisi: 'Cinema', outletId: 'the-park-sawangan-xxi', gender: 'L', statusKerja: 'Tetap', tanggalKontrak: '2017-02-28', habisKontrak: '2028-02-28', phone: '085697956229' },
       { id: 'saw_2', nik: '00000011659', name: 'Apudin', jabatan: 'Cafe Mixologist', divisi: 'F&B', outletId: 'the-park-sawangan-xxi', gender: 'L', statusKerja: 'Kontrak', tanggalKontrak: '2026-06-16', habisKontrak: '2027-06-16', phone: '085711742436' },
@@ -3601,7 +3704,7 @@ export const StorageService = {
         { id: 'img_emp_32', nik: '01070175297', name: 'Dani Nugraha', jabatan: 'Cinema Assistant Manager', divisi: 'Cinema', outletId: 'aeon-sentul-xxi', gender: 'L', statusKerja: 'Tetap', tanggalKontrak: '2026-07-16', habisKontrak: '2030-07-16', phone: '081234567832' },
         ...sawanganEmployees,
       ];
-      localStorage.setItem(KEYS.EMPLOYEES, JSON.stringify(defaults));
+      safeSetLocalStorageItem(KEYS.EMPLOYEES, JSON.stringify(defaults));
       return defaults;
     }
     const bogorSquareEmployees: Employee[] = [
@@ -3974,7 +4077,7 @@ export const StorageService = {
     ];
 
     const INIT_KEY = 'EMPLOYEES_INITIALIZED_V6';
-    const isInitialized = localStorage.getItem(INIT_KEY);
+    const isInitialized = safeGetLocalStorageItem(INIT_KEY);
 
     let resultList: Employee[] = [];
 
@@ -4033,8 +4136,8 @@ export const StorageService = {
         ...cianjurEmployees,
       ];
       resultList = allDefaults;
-      localStorage.setItem(KEYS.EMPLOYEES, JSON.stringify(allDefaults));
-      localStorage.setItem(INIT_KEY, 'true');
+      safeSetLocalStorageItem(KEYS.EMPLOYEES, JSON.stringify(allDefaults));
+      safeSetLocalStorageItem(INIT_KEY, 'true');
     } else {
       try {
         const parsed = JSON.parse(raw);
@@ -4047,8 +4150,15 @@ export const StorageService = {
     }
 
     // Deduplicate list by ID and by clean NIK, and exclude deleted employee IDs
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_employee_ids');
-    const deletedIdsSet = new Set<string>(deletedRaw ? JSON.parse(deletedRaw) : []);
+    let deletedIdsArr: string[] = [];
+    try {
+      const deletedRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
+      const parsedDel = deletedRaw ? JSON.parse(deletedRaw) : [];
+      deletedIdsArr = Array.isArray(parsedDel) ? parsedDel : [];
+    } catch {
+      deletedIdsArr = [];
+    }
+    const deletedIdsSet = new Set<string>(deletedIdsArr);
     const seenIds = new Set<string>();
     const seenNiks = new Set<string>();
     const deduplicated: Employee[] = [];
@@ -4066,7 +4176,7 @@ export const StorageService = {
     }
 
     if (deduplicated.length !== resultList.length) {
-      localStorage.setItem(KEYS.EMPLOYEES, JSON.stringify(deduplicated));
+      safeSetLocalStorageItem(KEYS.EMPLOYEES, JSON.stringify(deduplicated));
     }
 
     return deduplicated;
@@ -4076,11 +4186,17 @@ export const StorageService = {
     const cleanNik = emp.nik ? emp.nik.trim() : '';
 
     // Remove from deletedIds if re-added/saved
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_employee_ids');
-    let deletedIds: string[] = deletedRaw ? JSON.parse(deletedRaw) : [];
+    let deletedIds: string[] = [];
+    try {
+      const deletedRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
+      const parsedDel = deletedRaw ? JSON.parse(deletedRaw) : [];
+      deletedIds = Array.isArray(parsedDel) ? parsedDel : [];
+    } catch {
+      deletedIds = [];
+    }
     if (deletedIds.length > 0) {
       deletedIds = deletedIds.filter((id) => id !== emp.id && (!cleanNik || id !== cleanNik));
-      localStorage.setItem('cinema_xxi_deleted_employee_ids', JSON.stringify(deletedIds));
+      safeSetLocalStorageItem('cinema_xxi_deleted_employee_ids', JSON.stringify(deletedIds));
     }
 
     const list = this.getEmployees();
@@ -4117,8 +4233,8 @@ export const StorageService = {
       deduplicated.push(item);
     }
 
-    localStorage.setItem(KEYS.EMPLOYEES, JSON.stringify(deduplicated));
-    localStorage.setItem('cinema_xxi_employees_modified', 'true');
+    safeSetLocalStorageItem(KEYS.EMPLOYEES, JSON.stringify(deduplicated));
+    safeSetLocalStorageItem('cinema_xxi_employees_modified', 'true');
     this.broadcastChange('employees');
 
     // Asynchronous background sync ke Supabase agar Web Live langsung mengikuti
@@ -4133,8 +4249,14 @@ export const StorageService = {
     const currentList = this.getEmployees();
     const target = currentList.find((e) => e.id === id || e.nik === id);
 
-    const deletedRaw = localStorage.getItem('cinema_xxi_deleted_employee_ids');
-    const deletedIds: string[] = deletedRaw ? JSON.parse(deletedRaw) : [];
+    let deletedIds: string[] = [];
+    try {
+      const deletedRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
+      const parsedDel = deletedRaw ? JSON.parse(deletedRaw) : [];
+      deletedIds = Array.isArray(parsedDel) ? parsedDel : [];
+    } catch {
+      deletedIds = [];
+    }
     if (!deletedIds.includes(id)) deletedIds.push(id);
     if (target) {
       if (target.id && !deletedIds.includes(target.id)) deletedIds.push(target.id);
@@ -4143,11 +4265,11 @@ export const StorageService = {
         deletedIds.push(cleanNik);
       }
     }
-    localStorage.setItem('cinema_xxi_deleted_employee_ids', JSON.stringify(deletedIds));
+    safeSetLocalStorageItem('cinema_xxi_deleted_employee_ids', JSON.stringify(deletedIds));
 
     const list = currentList.filter((e) => e.id !== id && e.nik !== id);
-    localStorage.setItem(KEYS.EMPLOYEES, JSON.stringify(list));
-    localStorage.setItem('cinema_xxi_employees_modified', 'true');
+    safeSetLocalStorageItem(KEYS.EMPLOYEES, JSON.stringify(list));
+    safeSetLocalStorageItem('cinema_xxi_employees_modified', 'true');
     this.broadcastChange('employees');
 
     // Asynchronous background sync ke Supabase agar Web Live langsung mengikuti
@@ -4159,24 +4281,24 @@ export const StorageService = {
   },
 
   getEmployeeKpis(): EmployeeKpiRecord[] {
-    const raw = localStorage.getItem(KEYS.EMPLOYEE_KPIS);
+    const raw = safeGetLocalStorageItem(KEYS.EMPLOYEE_KPIS);
     if (!raw) {
       return [];
     }
     try {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.some((k: any) => k.id === 'kpi_emp_1_2026-10')) {
-        localStorage.removeItem(KEYS.EMPLOYEE_KPIS);
+        safeRemoveLocalStorageItem(KEYS.EMPLOYEE_KPIS);
         return [];
       }
-      return parsed;
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   },
 
   saveEmployeeKpis(records: EmployeeKpiRecord[]) {
-    localStorage.setItem(KEYS.EMPLOYEE_KPIS, JSON.stringify(records));
+    safeSetLocalStorageItem(KEYS.EMPLOYEE_KPIS, JSON.stringify(records));
     this.broadcastChange('employee-kpis');
 
     // Asynchronous background sync ke Supabase agar Web Live langsung mengikuti
@@ -4187,7 +4309,7 @@ export const StorageService = {
 
   // Lost & Found
   getLostAndFoundRecords(): LostAndFoundRecord[] {
-    const raw = localStorage.getItem(KEYS.LOST_FOUND);
+    const raw = safeGetLocalStorageItem(KEYS.LOST_FOUND);
     if (!raw) {
       return [];
     }
@@ -4195,10 +4317,10 @@ export const StorageService = {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.some((item: any) => item.id === 'laf_1')) {
         const cleaned = parsed.filter((item: any) => !['laf_1', 'laf_2', 'laf_3'].includes(item.id));
-        localStorage.setItem(KEYS.LOST_FOUND, JSON.stringify(cleaned));
+        safeSetLocalStorageItem(KEYS.LOST_FOUND, JSON.stringify(cleaned));
         return cleaned;
       }
-      return parsed;
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -4212,7 +4334,7 @@ export const StorageService = {
     } else {
       list.unshift(rec);
     }
-    localStorage.setItem(KEYS.LOST_FOUND, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.LOST_FOUND, JSON.stringify(list));
     this.broadcastChange('lost-found');
 
     import('./supabase')
@@ -4228,7 +4350,7 @@ export const StorageService = {
 
   deleteLostAndFoundRecord(id: string): LostAndFoundRecord[] {
     const list = this.getLostAndFoundRecords().filter((item) => item.id !== id);
-    localStorage.setItem(KEYS.LOST_FOUND, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.LOST_FOUND, JSON.stringify(list));
     this.broadcastChange('lost-found');
 
     import('./supabase')
@@ -4244,7 +4366,7 @@ export const StorageService = {
 
   // Warehouse & Inventory Management
   getWarehouseItems(): WarehouseItem[] {
-    const raw = localStorage.getItem(KEYS.WAREHOUSE_ITEMS);
+    const raw = safeGetLocalStorageItem(KEYS.WAREHOUSE_ITEMS);
     if (!raw) {
       const defaultItems: WarehouseItem[] = [
         { id: 'wh_1', outletId: 'the-park-sawangan-xxi', code: 'KMS-001', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 500, initialFloorStock: 40, minStock: 100, category: 'Kemasan Cafe' },
@@ -4262,7 +4384,7 @@ export const StorageService = {
         { id: 'wh_11', outletId: 'aeon-sentul-xxi', code: 'KMS-001', name: 'Popcorn Bucket 46oz XXI', unit: 'Pcs', initialStock: 800, initialFloorStock: 50, minStock: 150, category: 'Kemasan Cafe' },
         { id: 'wh_12', outletId: 'aeon-sentul-xxi', code: 'KMS-002', name: 'Cup Cold XXI 16oz', unit: 'Pcs', initialStock: 1200, initialFloorStock: 80, minStock: 250, category: 'Kemasan Cafe' },
       ];
-      localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(defaultItems));
+      safeSetLocalStorageItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(defaultItems));
       return defaultItems;
     }
     try {
@@ -4294,7 +4416,7 @@ export const StorageService = {
     } else {
       list.unshift(enriched);
     }
-    localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
     this.broadcastChange('warehouse-items');
 
     import('./supabase')
@@ -4332,7 +4454,7 @@ export const StorageService = {
         list.unshift(enriched);
       }
     });
-    localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
     this.broadcastChange('warehouse-items');
 
     import('./supabase')
@@ -4348,7 +4470,7 @@ export const StorageService = {
 
   deleteWarehouseItem(id: string): WarehouseItem[] {
     const list = this.getWarehouseItems().filter((i) => i.id !== id);
-    localStorage.setItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.WAREHOUSE_ITEMS, JSON.stringify(list));
     this.broadcastChange('warehouse-items');
 
     import('./supabase')
@@ -4363,7 +4485,7 @@ export const StorageService = {
   },
 
   getStockTransactions(): StockTransaction[] {
-    const raw = localStorage.getItem(KEYS.STOCK_TRANSACTIONS);
+    const raw = safeGetLocalStorageItem(KEYS.STOCK_TRANSACTIONS);
     if (!raw) {
       const todayStr = new Date().toISOString().substring(0, 10);
       const defaultTx: StockTransaction[] = [
@@ -4406,7 +4528,7 @@ export const StorageService = {
           linkedTxId: 'tx_2',
         },
       ];
-      localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(defaultTx));
+      safeSetLocalStorageItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(defaultTx));
       return defaultTx;
     }
     try {
@@ -4437,7 +4559,7 @@ export const StorageService = {
         list.unshift(normalized);
       }
     });
-    localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
     this.broadcastChange('stock-transactions');
 
     import('./supabase')
@@ -4456,7 +4578,7 @@ export const StorageService = {
     const target = existing.find((t) => t.id === id);
     const linkedId = target?.linkedTxId;
     const list = existing.filter((t) => t.id !== id && (!linkedId || t.id !== linkedId));
-    localStorage.setItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.STOCK_TRANSACTIONS, JSON.stringify(list));
     this.broadcastChange('stock-transactions');
 
     import('./supabase')
@@ -4471,12 +4593,13 @@ export const StorageService = {
   },
 
   getStockOpnameHistory(): StockOpnameHistory[] {
-    const raw = localStorage.getItem(KEYS.STOCK_OPNAME_HISTORY);
+    const raw = safeGetLocalStorageItem(KEYS.STOCK_OPNAME_HISTORY);
     if (!raw) {
       return [];
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -4485,7 +4608,7 @@ export const StorageService = {
   saveStockOpnameHistory(history: StockOpnameHistory): StockOpnameHistory[] {
     const list = this.getStockOpnameHistory();
     list.unshift(history);
-    localStorage.setItem(KEYS.STOCK_OPNAME_HISTORY, JSON.stringify(list));
+    safeSetLocalStorageItem(KEYS.STOCK_OPNAME_HISTORY, JSON.stringify(list));
     this.broadcastChange('stock-opname');
 
     import('./supabase')
@@ -4501,8 +4624,9 @@ export const StorageService = {
 
   getAllStockOpnameDrafts(): Record<string, Record<string, StockOpnameDraftEntry>> {
     try {
-      const raw = localStorage.getItem(KEYS.STOCK_OPNAME_DRAFTS);
-      return raw ? JSON.parse(raw) : {};
+      const raw = safeGetLocalStorageItem(KEYS.STOCK_OPNAME_DRAFTS);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -4520,7 +4644,7 @@ export const StorageService = {
   ): void {
     const all = this.getAllStockOpnameDrafts();
     all[`${outletId}_${periodMonth}`] = draftMap;
-    localStorage.setItem(KEYS.STOCK_OPNAME_DRAFTS, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.STOCK_OPNAME_DRAFTS, JSON.stringify(all));
     this.broadcastChange('stock-opname-drafts');
 
     import('./supabase')
@@ -4568,7 +4692,7 @@ export const StorageService = {
   },
 
   getCashierDailyPerformanceAll(): CashierDailyPerformanceRecord[] {
-    const raw = localStorage.getItem(KEYS.CASHIER_PERFORMANCE_DAILY);
+    const raw = safeGetLocalStorageItem(KEYS.CASHIER_PERFORMANCE_DAILY);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -4680,7 +4804,7 @@ export const StorageService = {
       all.unshift(updatedRecord);
     }
 
-    localStorage.setItem(KEYS.CASHIER_PERFORMANCE_DAILY, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.CASHIER_PERFORMANCE_DAILY, JSON.stringify(all));
     this.broadcastChange('sdm-performance');
 
     import('./supabase')
@@ -4699,7 +4823,7 @@ export const StorageService = {
   },
 
   getCashierMonthlyProductsAll(): CashierMonthlyProductRecord[] {
-    const raw = localStorage.getItem(KEYS.CASHIER_MONTHLY_PRODUCTS);
+    const raw = safeGetLocalStorageItem(KEYS.CASHIER_MONTHLY_PRODUCTS);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -4789,7 +4913,7 @@ export const StorageService = {
       all.unshift(updatedRecord);
     }
 
-    localStorage.setItem(KEYS.CASHIER_MONTHLY_PRODUCTS, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.CASHIER_MONTHLY_PRODUCTS, JSON.stringify(all));
     this.broadcastChange('sdm-products');
 
     import('./supabase')
@@ -4807,7 +4931,7 @@ export const StorageService = {
   // TABEL SECTION HARIAN (8 KATEGORI OMSET OUTLET)
   // =========================================================
   getDailySectionSalesAll(): DailySectionSalesRecord[] {
-    const raw = localStorage.getItem(KEYS.DAILY_SECTION_SALES);
+    const raw = safeGetLocalStorageItem(KEYS.DAILY_SECTION_SALES);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -4863,7 +4987,7 @@ export const StorageService = {
       all.unshift(updated);
     }
 
-    localStorage.setItem(KEYS.DAILY_SECTION_SALES, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.DAILY_SECTION_SALES, JSON.stringify(all));
     this.broadcastChange('sdm-section');
 
     import('./supabase')
@@ -4940,7 +5064,7 @@ export const StorageService = {
   // MAINTENANCE SCHEDULE & SOP ALARM (KURSI, KARPET, FILTER AIR, LAMPU UV)
   // =========================================================
   getMaintenanceRecords(): MaintenanceScheduleRecord[] {
-    const raw = localStorage.getItem(KEYS.MAINTENANCE);
+    const raw = safeGetLocalStorageItem(KEYS.MAINTENANCE);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -5004,7 +5128,7 @@ export const StorageService = {
       all.unshift(updated);
     }
 
-    localStorage.setItem(KEYS.MAINTENANCE, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.MAINTENANCE, JSON.stringify(all));
     this.broadcastChange('maintenance');
 
     import('./supabase')
@@ -5133,7 +5257,7 @@ export const StorageService = {
       });
     }
 
-    localStorage.setItem(KEYS.MAINTENANCE, JSON.stringify(result));
+    safeSetLocalStorageItem(KEYS.MAINTENANCE, JSON.stringify(result));
     this.broadcastChange('maintenance');
 
     import('./supabase')
@@ -5167,7 +5291,7 @@ export const StorageService = {
   // Kata-kata Hari Ini (Daily Quotes per Outlet per Hari)
   getDailyQuotes(includeDeleted = false): DailyQuoteRecord[] {
     try {
-      const raw = localStorage.getItem(KEYS.DAILY_QUOTES);
+      const raw = safeGetLocalStorageItem(KEYS.DAILY_QUOTES);
       const parsed = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(parsed)) return [];
       const list = includeDeleted
@@ -5213,7 +5337,7 @@ export const StorageService = {
 
     const filtered = all.filter((q) => q.id !== recordId);
     const nextList = [nextRecord, ...filtered];
-    localStorage.setItem(KEYS.DAILY_QUOTES, JSON.stringify(nextList));
+    safeSetLocalStorageItem(KEYS.DAILY_QUOTES, JSON.stringify(nextList));
     this.broadcastChange('daily-quotes');
 
     import('./supabase')
@@ -5253,7 +5377,7 @@ export const StorageService = {
       };
     });
 
-    localStorage.setItem(KEYS.DAILY_QUOTES, JSON.stringify(nextList));
+    safeSetLocalStorageItem(KEYS.DAILY_QUOTES, JSON.stringify(nextList));
     this.broadcastChange('daily-quotes');
 
     import('./supabase')
@@ -5422,14 +5546,10 @@ export const StorageService = {
   },
 
   getIotDevices(includeDeleted = false): IotSensorDevice[] {
-    const raw = localStorage.getItem(KEYS.IOT_DEVICES);
+    const raw = safeGetLocalStorageItem(KEYS.IOT_DEVICES);
     if (!raw) {
       const defaults = this.getDefaultPilotIotDevices();
-      try {
-        localStorage.setItem(KEYS.IOT_DEVICES, JSON.stringify(defaults));
-      } catch {
-        // ignore quota errors
-      }
+      safeSetLocalStorageItem(KEYS.IOT_DEVICES, JSON.stringify(defaults));
       return defaults;
     }
     try {
@@ -5462,7 +5582,7 @@ export const StorageService = {
       all.push(nextItem);
     }
 
-    localStorage.setItem(KEYS.IOT_DEVICES, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.IOT_DEVICES, JSON.stringify(all));
     this.broadcastChange('iot-monitoring');
 
     if (syncToRemote) {
@@ -5482,7 +5602,7 @@ export const StorageService = {
     const all = this.getIotDevices(true);
     const nowIso = new Date().toISOString();
     const next = all.map((d) => (d.id === id ? { ...d, deleted: true, updatedAt: nowIso } : d));
-    localStorage.setItem(KEYS.IOT_DEVICES, JSON.stringify(next));
+    safeSetLocalStorageItem(KEYS.IOT_DEVICES, JSON.stringify(next));
     this.broadcastChange('iot-monitoring');
 
     import('./supabase')
@@ -5497,7 +5617,7 @@ export const StorageService = {
   },
 
   getIotReadings(deviceId?: string): IotTelemetryReading[] {
-    const raw = localStorage.getItem(KEYS.IOT_READINGS);
+    const raw = safeGetLocalStorageItem(KEYS.IOT_READINGS);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -5573,7 +5693,7 @@ export const StorageService = {
       allDevices.push(device);
     }
 
-    localStorage.setItem(KEYS.IOT_DEVICES, JSON.stringify(allDevices));
+    safeSetLocalStorageItem(KEYS.IOT_DEVICES, JSON.stringify(allDevices));
 
     // Resolve occupancy for SOP evaluation
     const checkDate = payload.dateForOccupancy || nowIso.slice(0, 10);
@@ -5616,7 +5736,7 @@ export const StorageService = {
       })
       .slice(0, 240);
 
-    localStorage.setItem(KEYS.IOT_READINGS, JSON.stringify(bounded));
+    safeSetLocalStorageItem(KEYS.IOT_READINGS, JSON.stringify(bounded));
     this.broadcastChange('iot-monitoring');
 
     if (payload.syncToRemote !== false) {
@@ -5647,13 +5767,13 @@ export const StorageService = {
         updatedAt: nowIso,
       };
     });
-    localStorage.setItem(KEYS.IOT_DEVICES, JSON.stringify(updatedDevices));
+    safeSetLocalStorageItem(KEYS.IOT_DEVICES, JSON.stringify(updatedDevices));
 
     const existingReadings = this.getIotReadings();
     const filteredReadings = outletId
       ? existingReadings.filter((r) => r.outletId !== outletId)
       : [];
-    localStorage.setItem(KEYS.IOT_READINGS, JSON.stringify(filteredReadings));
+    safeSetLocalStorageItem(KEYS.IOT_READINGS, JSON.stringify(filteredReadings));
     this.broadcastChange('iot-monitoring');
 
     import('./supabase')
@@ -5694,7 +5814,7 @@ export const StorageService = {
   },
 
   getToiletAssets(): ToiletAssetRecord[] {
-    const raw = localStorage.getItem(KEYS.TOILET_ASSETS);
+    const raw = safeGetLocalStorageItem(KEYS.TOILET_ASSETS);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -5840,7 +5960,7 @@ export const StorageService = {
       all.push(nextRecord);
     }
 
-    localStorage.setItem(KEYS.TOILET_ASSETS, JSON.stringify(all));
+    safeSetLocalStorageItem(KEYS.TOILET_ASSETS, JSON.stringify(all));
     this.broadcastChange('toilet-assets');
 
     import('./supabase')
@@ -5868,7 +5988,7 @@ export const StorageService = {
 
   getDeletedDamageSignatures(): Set<string> {
     try {
-      const raw = localStorage.getItem('cinema_xxi_deleted_damage_ids');
+      const raw = safeGetLocalStorageItem('cinema_xxi_deleted_damage_ids');
       if (!raw) return new Set();
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? new Set(parsed.map((x) => String(x))) : new Set();
@@ -5883,14 +6003,14 @@ export const StorageService = {
       const normOutletId = resolveMigratedOutletId(rec.outletId);
       set.add(rec.id);
       set.add(`${normOutletId}_${rec.toiletType}_${String(rec.itemKey)}_${rec.startDate}`);
-      localStorage.setItem('cinema_xxi_deleted_damage_ids', JSON.stringify(Array.from(set)));
+      safeSetLocalStorageItem('cinema_xxi_deleted_damage_ids', JSON.stringify(Array.from(set)));
     } catch {
       // ignore
     }
   },
 
   getToiletDamageHistory(): ToiletDamageHistoryRecord[] {
-    const raw = localStorage.getItem(KEYS.TOILET_DAMAGE_HISTORY);
+    const raw = safeGetLocalStorageItem(KEYS.TOILET_DAMAGE_HISTORY);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -6030,11 +6150,7 @@ export const StorageService = {
       if (cmpDate !== 0) return cmpDate;
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
-    try {
-      localStorage.setItem(KEYS.TOILET_DAMAGE_HISTORY, JSON.stringify(list));
-    } catch {
-      // ignore QuotaExceededError / private mode storage limits
-    }
+    safeSetLocalStorageItem(KEYS.TOILET_DAMAGE_HISTORY, JSON.stringify(list));
     this.broadcastChange('toilet-damage-history');
 
     if (!skipSync) {
@@ -6502,7 +6618,7 @@ export const StorageService = {
 
   getInspectionHiddenOutletsState(): { ids: string[]; updatedAt: string } {
     try {
-      const raw = localStorage.getItem('cinema_xxi_inspection_hidden_outlets');
+      const raw = safeGetLocalStorageItem('cinema_xxi_inspection_hidden_outlets');
       if (!raw) return { ids: [], updatedAt: '' };
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -6534,14 +6650,10 @@ export const StorageService = {
   ): string[] {
     const clean = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
     const nextUpdatedAt = updatedAtOverride || new Date().toISOString();
-    try {
-      localStorage.setItem(
-        'cinema_xxi_inspection_hidden_outlets',
-        JSON.stringify({ ids: clean, updatedAt: nextUpdatedAt })
-      );
-    } catch {
-      // ignore storage quota errors
-    }
+    safeSetLocalStorageItem(
+      'cinema_xxi_inspection_hidden_outlets',
+      JSON.stringify({ ids: clean, updatedAt: nextUpdatedAt })
+    );
     this.broadcastChange('inspection-hidden-outlets');
     if (!skipSync) {
       import('./supabase')

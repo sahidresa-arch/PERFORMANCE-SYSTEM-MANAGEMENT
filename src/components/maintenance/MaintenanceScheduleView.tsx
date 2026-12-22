@@ -739,7 +739,22 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
   // APAR, Kursi Studio, dan Karpet juga memuat daftar nasional Belum Masuk Area)
   const roleAllowedOutlets = useMemo(() => {
     const sourceOutlets: Outlet[] = [...outlets];
-    if (!isOutletScopedRole) {
+    const targetManagerOutletId = isOutletScopedRole
+      ? resolveMigratedOutletId(currentUser.outletId)
+      : '';
+    if (isOutletScopedRole && targetManagerOutletId) {
+      const hasOutletInBase = sourceOutlets.some(
+        (o) => resolveMigratedOutletId(o.id) === targetManagerOutletId
+      );
+      if (!hasOutletInBase) {
+        const extraMatch = APAR_EXTRA_OUTLETS.find(
+          (extra) => resolveMigratedOutletId(extra.id) === targetManagerOutletId
+        );
+        if (extraMatch) {
+          sourceOutlets.push(extraMatch);
+        }
+      }
+    } else if (!isOutletScopedRole) {
       const existingNormalizedNames = new Set<string>();
       outlets.forEach((o) => {
         existingNormalizedNames.add(formatOutletDisplayName(o, activeCategory));
@@ -768,7 +783,10 @@ export const MaintenanceScheduleView: React.FC<MaintenanceScheduleViewProps> = (
         return false;
       }
       if (isOutletScopedRole) {
-        return Boolean(currentUser.outletId) && o.id === currentUser.outletId;
+        return (
+          Boolean(targetManagerOutletId) &&
+          resolveMigratedOutletId(o.id) === targetManagerOutletId
+        );
       }
       const roleStr = String(currentUser.role || '').toLowerCase();
       if (roleStr === 'area' || roleStr === 'area_manager') {
