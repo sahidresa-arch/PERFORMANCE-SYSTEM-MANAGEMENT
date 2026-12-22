@@ -110,7 +110,9 @@ function getDefaultMenuForRole(user?: User | null): string {
 
 function isMenuAllowedForUser(user: User | null, menu: string): boolean {
   if (!user) return false;
-  if (user.role === 'cleaner') return menu.startsWith('inspection_');
+  if (user.role === 'cleaner') {
+    return menu === 'inspection_dashboard' || menu === 'inspection_form';
+  }
   if (user.role === 'quality_control') {
     return menu.startsWith('inspection_') || menu.startsWith('maintenance_');
   }

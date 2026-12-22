@@ -391,48 +391,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
 
             <button
-              onClick={() => setActiveMenu('inspection_assets')}
-              className={`group w-full h-[40px] flex items-center ${
-                collapsed ? 'justify-center px-0' : 'space-x-3 px-3.5'
-              } rounded-xl transition-all duration-200 ease-out active:scale-95 cursor-pointer text-left ${
-                activeMenu === 'inspection_assets'
-                  ? 'bg-amber-600 text-white font-bold shadow-xs'
-                  : 'text-slate-700 hover:bg-amber-50 hover:text-amber-900'
-              }`}
-            >
-              <Database className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              {!collapsed && <span className="truncate font-semibold">Data Aset Toilet</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveMenu('inspection_damage_history')}
-              className={`group w-full h-[40px] flex items-center ${
-                collapsed ? 'justify-center px-0' : 'space-x-3 px-3.5'
-              } rounded-xl transition-all duration-200 ease-out active:scale-95 cursor-pointer text-left ${
-                activeMenu === 'inspection_damage_history'
-                  ? 'bg-amber-600 text-white font-bold shadow-xs'
-                  : 'text-slate-700 hover:bg-amber-50 hover:text-amber-900'
-              }`}
-            >
-              <History className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              {!collapsed && <span className="truncate font-semibold">Data Riwayat Asset</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveMenu('inspection_slide')}
-              className={`group w-full h-[40px] flex items-center ${
-                collapsed ? 'justify-center px-0' : 'space-x-3 px-3.5'
-              } rounded-xl transition-all duration-200 ease-out active:scale-95 cursor-pointer text-left ${
-                activeMenu === 'inspection_slide'
-                  ? 'bg-amber-600 text-white font-bold shadow-xs'
-                  : 'text-slate-700 hover:bg-amber-50 hover:text-amber-900'
-              }`}
-            >
-              <Presentation className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              {!collapsed && <span className="truncate font-semibold">Slide</span>}
-            </button>
-
-            <button
               onClick={() => setActiveMenu('inspection_dashboard')}
               className={`group w-full h-[40px] flex items-center ${
                 collapsed ? 'justify-center px-0' : 'space-x-3 px-3.5'

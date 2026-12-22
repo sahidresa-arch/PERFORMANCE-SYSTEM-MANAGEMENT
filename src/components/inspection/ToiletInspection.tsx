@@ -79,6 +79,7 @@ import {
   Sticker,
   Archive,
   Fan,
+  Settings2,
 } from 'lucide-react';
 
 const ASSET_PROMPT_EFFECTIVE_DATE = '2026-12-04';
@@ -230,8 +231,28 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     roleStr === 'manager' ||
     roleStr === 'outlet' ||
     roleStr === 'outlet_manager';
+  const canManageInspectionOutlets =
+    roleStr === 'admin' || roleStr === 'quality_control';
 
-  const rawOutlets = useMemo(() => {
+  const [hiddenOutletIds, setHiddenOutletIds] = useState<string[]>(() =>
+    StorageService.getInspectionHiddenOutletIds().map((id) => resolveMigratedOutletId(id))
+  );
+  const hiddenOutletIdSet = useMemo(
+    () => new Set(hiddenOutletIds.map((id) => resolveMigratedOutletId(id))),
+    [hiddenOutletIds]
+  );
+
+  const [isManageOutletsModalOpen, setIsManageOutletsModalOpen] = useState(false);
+  const [manageOutletTab, setManageOutletTab] = useState<'active' | 'hidden'>('active');
+  const [manageOutletSearch, setManageOutletSearch] = useState('');
+
+  const reloadHiddenOutlets = useCallback(() => {
+    setHiddenOutletIds(
+      StorageService.getInspectionHiddenOutletIds().map((id) => resolveMigratedOutletId(id))
+    );
+  }, []);
+
+  const allInspectionCandidateOutlets = useMemo(() => {
     const baseOutlets = StorageService.getOutlets().filter(
       (o) => !isExcludedFromToiletInspection(o)
     );
@@ -261,6 +282,47 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
     });
     return merged.sort(compareOutletsPairedOrder);
+  }, []);
+
+  const rawOutlets = useMemo(
+    () =>
+      allInspectionCandidateOutlets.filter(
+        (o) => !hiddenOutletIdSet.has(resolveMigratedOutletId(o.id))
+      ),
+    [allInspectionCandidateOutlets, hiddenOutletIdSet]
+  );
+
+  const hiddenOutletsList = useMemo(
+    () =>
+      allInspectionCandidateOutlets.filter((o) =>
+        hiddenOutletIdSet.has(resolveMigratedOutletId(o.id))
+      ),
+    [allInspectionCandidateOutlets, hiddenOutletIdSet]
+  );
+
+  const handleHideOutlet = useCallback(
+    (outletId: string) => {
+      const normId = resolveMigratedOutletId(outletId);
+      const next = Array.from(new Set([...hiddenOutletIds, normId]));
+      StorageService.saveInspectionHiddenOutletIds(next);
+      setHiddenOutletIds(next);
+    },
+    [hiddenOutletIds]
+  );
+
+  const handleRestoreOutlet = useCallback(
+    (outletId: string) => {
+      const normId = resolveMigratedOutletId(outletId);
+      const next = hiddenOutletIds.filter((id) => resolveMigratedOutletId(id) !== normId);
+      StorageService.saveInspectionHiddenOutletIds(next);
+      setHiddenOutletIds(next);
+    },
+    [hiddenOutletIds]
+  );
+
+  const handleRestoreAllHiddenOutlets = useCallback(() => {
+    StorageService.saveInspectionHiddenOutletIds([]);
+    setHiddenOutletIds([]);
   }, []);
 
   const outlets = useMemo(() => {
@@ -357,13 +419,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   // All inspections for selected date (initialized immediately from fast in-memory cache)
   const [inspections, setInspections] = useState<ToiletInspectionRecord[]>(() =>
     StorageService.getInspections()
-      .filter(
-        (ins: ToiletInspectionRecord) =>
+      .filter((ins: ToiletInspectionRecord) => {
+        const normId = resolveMigratedOutletId(ins.outletId);
+        return (
           ins.date === selectedDate &&
           ins.outletId !== 'hs-aeon-sentul-xxi' &&
           ins.outletId !== 'hs-margo-city-xxi' &&
-          ins.outletId !== 'premiere-pesona-square-xxi'
-      )
+          ins.outletId !== 'premiere-pesona-square-xxi' &&
+          !hiddenOutletIdSet.has(normId)
+        );
+      })
       .map((ins) => ({
         ...ins,
         outletId: resolveMigratedOutletId(ins.outletId),
@@ -401,19 +466,40 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   // Load inspections from storage
   const reloadInspections = useCallback((forceReload = false) => {
     const list = StorageService.getInspections(forceReload)
-      .filter(
-        (ins: ToiletInspectionRecord) =>
+      .filter((ins: ToiletInspectionRecord) => {
+        const normId = resolveMigratedOutletId(ins.outletId);
+        return (
           ins.date === selectedDate &&
           ins.outletId !== 'hs-aeon-sentul-xxi' &&
           ins.outletId !== 'hs-margo-city-xxi' &&
-          ins.outletId !== 'premiere-pesona-square-xxi'
-      )
+          ins.outletId !== 'premiere-pesona-square-xxi' &&
+          !hiddenOutletIdSet.has(normId)
+        );
+      })
       .map((ins) => ({
         ...ins,
         outletId: resolveMigratedOutletId(ins.outletId),
       }));
     setInspections(list);
-  }, [selectedDate]);
+  }, [selectedDate, hiddenOutletIdSet]);
+
+  useEffect(() => {
+    reloadInspections(false);
+  }, [hiddenOutletIdSet, reloadInspections]);
+
+  useEffect(() => {
+    if (outlets.length === 0) return;
+    if (formOutletId && !outlets.some((o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(formOutletId))) {
+      setFormOutletId(outlets[0].id);
+    }
+    if (
+      selectedOutletFilter &&
+      !isManagerOrCleaner &&
+      !outlets.some((o) => resolveMigratedOutletId(o.id) === resolveMigratedOutletId(selectedOutletFilter))
+    ) {
+      setSelectedOutletFilter('');
+    }
+  }, [outlets, formOutletId, selectedOutletFilter, isManagerOrCleaner]);
 
   // O(1) Lookup Map for completed shows on selectedDate so clicking B/K/R or typing never scans arrays or localStorage
   const completedShowMap = useMemo(() => {
@@ -808,6 +894,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         reloadInspections(true);
         reloadToiletAssets();
         reloadDamageHistory();
+        reloadHiddenOutlets();
         refreshPendingSyncCount();
         return;
       }
@@ -820,6 +907,9 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
       if (!type || type === 'toilet-damage-history' || type === 'all-reset') {
         reloadDamageHistory();
+      }
+      if (!type || type === 'inspection-hidden-outlets' || type === 'all-reset') {
+        reloadHiddenOutlets();
       }
       if (!type || type === 'inspection' || type === 'inspection-sync-status' || type === 'all-reset') {
         refreshPendingSyncCount();
@@ -838,7 +928,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       window.removeEventListener('online', handleReconnectOrVisible);
       document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
-  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, reloadDamageHistory, refreshPendingSyncCount]);
+  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, reloadDamageHistory, reloadHiddenOutlets, refreshPendingSyncCount]);
 
   // Munculkan kembali pertanyaan Data Aset Toilet secara otomatis bagi outlet/sisi toilet (Pria/Wanita)
   // yang BELUM mengisi data asset hingga hari ini (tidak akan muncul bagi yang sudah mengisi).
@@ -3868,6 +3958,27 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                     <option value={9999}>Semua ({filteredOutlets.length})</option>
                   </select>
                 </div>
+
+                {canManageInspectionOutlets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageOutletTab(hiddenOutletsList.length > 0 ? 'hidden' : 'active');
+                      setManageOutletSearch('');
+                      setIsManageOutletsModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-400 text-slate-700 hover:text-amber-900 text-xs font-extrabold transition cursor-pointer shadow-2xs"
+                    title="Atur daftar outlet yang tampil di Dashboard Higienitas & Form Inspeksi Toilet"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>Kelola Outlet</span>
+                    {hiddenOutletsList.length > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-black">
+                        {hiddenOutletsList.length}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -4496,6 +4607,181 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                   <span>{isSyncingLive ? 'Mengirim ke Server...' : 'Kirim Sekarang'}</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Kelola Daftar Outlet Inspeksi (Hapus / Kembalikan) */}
+      {isManageOutletsModalOpen && canManageInspectionOutlets && (
+        <div
+          className="fixed inset-0 z-[9999] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsManageOutletsModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[85vh] rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center space-x-2.5 min-w-0">
+                <span className="p-2 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                  <Settings2 className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-900">
+                    Kelola Daftar Outlet Inspeksi Toilet
+                  </h3>
+                  <p className="text-[11px] font-semibold text-slate-600">
+                    Berlaku untuk Dashboard Higienitas &amp; Form Inspeksi Toilet (data Sales tetap aman)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManageOutletsModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-amber-200/50 transition cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-100 space-y-3 shrink-0 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setManageOutletTab('active')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                      manageOutletTab === 'active'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Aktif ({rawOutlets.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManageOutletTab('hidden')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                      manageOutletTab === 'hidden'
+                        ? 'bg-white text-rose-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Dihapus / Disembunyikan ({hiddenOutletsList.length})
+                  </button>
+                </div>
+
+                {manageOutletTab === 'hidden' && hiddenOutletsList.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreAllHiddenOutlets}
+                    className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Kembalikan Semua</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={manageOutletSearch}
+                  onChange={(e) => setManageOutletSearch(e.target.value)}
+                  placeholder="Cari nama outlet atau area..."
+                  className="w-full pl-9 pr-8 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 focus:bg-white"
+                />
+                {manageOutletSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setManageOutletSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1 space-y-2 bg-slate-50/50">
+              {(() => {
+                const q = manageOutletSearch.trim().toLowerCase();
+                const sourceList = manageOutletTab === 'active' ? rawOutlets : hiddenOutletsList;
+                const displayList = q
+                  ? sourceList.filter((o) => {
+                      const areaName = (
+                        areas.find((a) => a.id === o.areaId)?.name || 'Belum Masuk Area'
+                      ).toLowerCase();
+                      return (o.name || '').toLowerCase().includes(q) || areaName.includes(q);
+                    })
+                  : sourceList;
+
+                if (displayList.length === 0) {
+                  return (
+                    <div className="py-10 text-center text-xs font-semibold text-slate-500">
+                      {manageOutletTab === 'hidden'
+                        ? 'Belum ada outlet yang disembunyikan dari daftar inspeksi.'
+                        : 'Outlet tidak ditemukan.'}
+                    </div>
+                  );
+                }
+
+                return displayList.map((o) => {
+                  const areaName =
+                    areas.find((a) => a.id === o.areaId)?.name || 'Belum Masuk Area';
+                  return (
+                    <div
+                      key={o.id}
+                      className="px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-900 truncate">
+                          {o.name}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-500 truncate">
+                          {areaName}
+                        </div>
+                      </div>
+
+                      {manageOutletTab === 'active' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleHideOutlet(o.id)}
+                          className="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreOutlet(o.id)}
+                          className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Kembalikan</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+
+            <div className="px-5 py-3 bg-white border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] font-semibold text-slate-500">
+                Perubahan otomatis tersinkron ke semua perangkat.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsManageOutletsModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer transition"
+              >
+                Selesai
+              </button>
             </div>
           </div>
         </div>

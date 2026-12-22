@@ -283,7 +283,7 @@ export function getWorkerRateLimitUntil(): number {
 }
 
 function markWorkerRateLimited(origin?: string): void {
-  const until = Date.now() + 5 * 60 * 1000;
+  const until = Date.now() + 60 * 1000;
   workerGlobalRateLimitUntil = until;
   if (origin) {
     workerEndpointBackoffUntil.set(origin, until);
@@ -1804,7 +1804,21 @@ export async function mergeRemoteSalesToLocal(deltaOnly = false): Promise<boolea
         if (nowMs - lastAttempt < 15000) return false;
 
         const rem = remoteMap.get(key);
-        if (!rem) return true;
+        if (!rem) {
+          if (deltaOnly) {
+            // Delta hanya memuat ~90 record terbaru; jangan anggap record di luar potongan delta sebagai hilang di server
+            // kecuali memang baru disimpan secara lokal pada perangkat ini dalam 24 jam terakhir.
+            try {
+              const localSaveTsRaw = localStorage.getItem(`cinema_xxi_sales_local_save_ts_${key}`);
+              if (!localSaveTsRaw) return false;
+              const localSaveTs = Number(localSaveTsRaw);
+              return Number.isFinite(localSaveTs) && nowMs - localSaveTs < 24 * 60 * 60 * 1000;
+            } catch {
+              return false;
+            }
+          }
+          return true;
+        }
         const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
         const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
         return locTs > remTs;
@@ -3824,6 +3838,7 @@ const pendingAdditionalModules = new Set<
   | 'iot_monitoring'
   | 'toilet_assets'
   | 'toilet_damage_history'
+  | 'inspection_hidden_outlets'
 >();
 
 /**
@@ -3842,6 +3857,7 @@ export async function syncAdditionalModulesToSupabase(
     | 'iot_monitoring'
     | 'toilet_assets'
     | 'toilet_damage_history'
+    | 'inspection_hidden_outlets'
   > = [
     'users',
     'genres',
@@ -3854,6 +3870,7 @@ export async function syncAdditionalModulesToSupabase(
     'iot_monitoring',
     'toilet_assets',
     'toilet_damage_history',
+    'inspection_hidden_outlets',
   ]
 ): Promise<boolean> {
   const client = getSupabase();
@@ -3888,6 +3905,7 @@ async function executeAdditionalModulesUpsert(
     | 'iot_monitoring'
     | 'toilet_assets'
     | 'toilet_damage_history'
+    | 'inspection_hidden_outlets'
   >
 ): Promise<boolean> {
   const client = getSupabase();
@@ -4085,6 +4103,19 @@ async function executeAdditionalModulesUpsert(
         date: '2026-01-01',
         shows: mergedDamageHistory,
         updated_at: nowIso,
+      });
+    }
+
+    if (modules.includes('inspection_hidden_outlets')) {
+      const hiddenState = StorageService.getInspectionHiddenOutletsState();
+      const payloadUpdatedAt = hiddenState.updatedAt || nowIso;
+      recordSyncTimestamp('__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__', payloadUpdatedAt, true);
+      rowsToUpsert.push({
+        id: '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: [{ ids: hiddenState.ids, updatedAt: payloadUpdatedAt }],
+        updated_at: payloadUpdatedAt,
       });
     }
 
@@ -4310,6 +4341,35 @@ export async function pullMaintenanceNow(): Promise<{
 
 let inFlightSalesPull: Promise<boolean> | null = null;
 let lastSalesPullNowMs = 0;
+const SALES_MENU_PULL_COOLDOWN_MS = 3000;
+const SALES_DELTA_MAX_GAP_MS = 48 * 60 * 60 * 1000;
+
+function canUseDeltaOnlySalesSync(
+  masterUpdatedAt?: string,
+  deltaUpdatedAt?: string,
+  forceFull = false
+): boolean {
+  if (forceFull) return false;
+  const prevMasterTs = lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__'];
+  if (!prevMasterTs) return false;
+  if (StorageService.getUserSalesOverrides().length === 0) return false;
+  const deltaChanged =
+    Boolean(deltaUpdatedAt) &&
+    lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] !== deltaUpdatedAt;
+  if (!deltaChanged) return false;
+  if (masterUpdatedAt) {
+    const prevMs = new Date(prevMasterTs).getTime();
+    const nextMs = new Date(masterUpdatedAt).getTime();
+    if (
+      Number.isFinite(prevMs) &&
+      Number.isFinite(nextMs) &&
+      nextMs - prevMs > SALES_DELTA_MAX_GAP_MS
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function pullSalesNow(includeBaking = true): Promise<boolean> {
   if (inFlightSalesPull) return inFlightSalesPull;
@@ -4317,7 +4377,7 @@ export async function pullSalesNow(includeBaking = true): Promise<boolean> {
     return false;
   }
   const now = Date.now();
-  if (now - lastSalesPullNowMs < 45000) {
+  if (now - lastSalesPullNowMs < SALES_MENU_PULL_COOLDOWN_MS) {
     return false;
   }
   lastSalesPullNowMs = now;
@@ -4325,11 +4385,86 @@ export async function pullSalesNow(includeBaking = true): Promise<boolean> {
   inFlightSalesPull = (async () => {
     try {
       const hasLocalSales = StorageService.getUserSalesOverrides().length > 0;
-      if (hasLocalSales) {
-        // Hemat kuota: cek 1 meta query ringan; download sales/baking hanya jika timestamp server berubah!
-        await pullAllRemoteToLocal(false);
-        return true;
+      const hasMasterBaseline = Boolean(lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__']);
+      const client = getSupabase();
+
+      if (hasLocalSales && hasMasterBaseline && client) {
+        const metaIds = includeBaking
+          ? [
+              '__SYSTEM_SYNC_DAILY_SALES__',
+              '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
+              '__SYSTEM_SYNC_BAKING_SALES__',
+            ]
+          : ['__SYSTEM_SYNC_DAILY_SALES__', '__SYSTEM_SYNC_DAILY_SALES_DELTA__'];
+
+        const { data: metaRows, error: metaErr } = await client
+          .from('cinema_sales')
+          .select('id, updated_at')
+          .in('id', metaIds);
+
+        if (metaErr || !Array.isArray(metaRows) || metaRows.length === 0) {
+          return false;
+        }
+
+        const masterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
+        const deltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
+        const bakingRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_BAKING_SALES__');
+
+        const masterUpdatedAt = masterRow?.updated_at ? String(masterRow.updated_at) : undefined;
+        const deltaUpdatedAt = deltaRow?.updated_at ? String(deltaRow.updated_at) : undefined;
+        const bakingUpdatedAt = bakingRow?.updated_at ? String(bakingRow.updated_at) : undefined;
+
+        const masterChanged =
+          Boolean(masterUpdatedAt) &&
+          lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__'] !== masterUpdatedAt;
+        const deltaChanged =
+          Boolean(deltaUpdatedAt) &&
+          lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] !== deltaUpdatedAt;
+        const bakingChanged =
+          includeBaking &&
+          Boolean(bakingUpdatedAt) &&
+          lastSeenSyncTimestamps['__SYSTEM_SYNC_BAKING_SALES__'] !== bakingUpdatedAt;
+
+        if (!masterChanged && !deltaChanged && !bakingChanged) {
+          return false;
+        }
+
+        const tasks: Promise<boolean>[] = [];
+        if (masterChanged || deltaChanged) {
+          if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, false)) {
+            tasks.push(
+              mergeRemoteSalesToLocal(true).then((didUpdate) => {
+                if (
+                  deltaUpdatedAt &&
+                  lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
+                  masterUpdatedAt
+                ) {
+                  recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
+                }
+                return didUpdate;
+              })
+            );
+          } else if (masterChanged) {
+            tasks.push(mergeRemoteSalesToLocal(false));
+          } else if (deltaChanged) {
+            tasks.push(mergeRemoteSalesToLocal(true));
+          }
+        }
+        if (bakingChanged) {
+          tasks.push(
+            mergeRemoteBakingSalesToLocal().then((didUpdate) => {
+              if (bakingUpdatedAt) {
+                recordSyncTimestamp('__SYSTEM_SYNC_BAKING_SALES__', bakingUpdatedAt, false);
+              }
+              return didUpdate;
+            })
+          );
+        }
+
+        const results = await Promise.allSettled(tasks);
+        return results.some((r) => r.status === 'fulfilled' && r.value);
       }
+
       const tasks: Promise<boolean>[] = [mergeRemoteSalesToLocal(false)];
       if (includeBaking) {
         tasks.push(mergeRemoteBakingSalesToLocal());
@@ -4366,6 +4501,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
             '__SYSTEM_SYNC_IOT_MONITORING__',
             '__SYSTEM_SYNC_TOILET_ASSETS__',
             '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+            '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
           ];
 
     const { data, error } = await client
@@ -4696,6 +4832,31 @@ export async function mergeRemoteAdditionalModulesToLocal(
       }
     }
 
+    const hiddenOutletsRow = data.find(
+      (r: any) => r.id === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__'
+    );
+    if (hiddenOutletsRow && Array.isArray(hiddenOutletsRow.shows) && hiddenOutletsRow.shows[0]) {
+      const payload = hiddenOutletsRow.shows[0];
+      if (payload && Array.isArray(payload.ids)) {
+        const remoteUpdatedAt = String(payload.updatedAt || hiddenOutletsRow.updated_at || '');
+        const localState = StorageService.getInspectionHiddenOutletsState();
+        const remoteMs = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : 0;
+        const localMs = localState.updatedAt ? Date.parse(localState.updatedAt) : 0;
+        if (!localState.updatedAt || remoteMs >= localMs) {
+          const cleanRemoteIds: string[] = Array.from(
+            new Set<string>(payload.ids.map((v: any) => String(v || '').trim()).filter(Boolean))
+          );
+          if (
+            JSON.stringify(cleanRemoteIds) !== JSON.stringify(localState.ids) ||
+            remoteUpdatedAt !== localState.updatedAt
+          ) {
+            StorageService.saveInspectionHiddenOutletIds(cleanRemoteIds, true, remoteUpdatedAt);
+            updated = true;
+          }
+        }
+      }
+    }
+
     return updated;
   } catch {
     return false;
@@ -4705,7 +4866,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = 45000;
+const MIN_PULL_COOLDOWN_MS = 15000;
 
 export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   const client = getSupabase();
@@ -4781,6 +4942,7 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         '__SYSTEM_SYNC_FILM_GENRES__',
         '__SYSTEM_SYNC_TOILET_ASSETS__',
         '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+        '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
       ].forEach((syncId) => {
         if (!serverIds.has(syncId)) return;
         const missingTs = !lastSeenSyncTimestamps[syncId];
@@ -4823,16 +4985,39 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       '__SYSTEM_SYNC_DAILY_QUOTES__',
       '__SYSTEM_SYNC_TOILET_ASSETS__',
       '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+      '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
     ].filter((id) => changedIds.has(id));
 
     if (changedAdditional.length > 0) {
       tasks.push(mergeRemoteAdditionalModulesToLocal(changedAdditional));
     }
 
-    if (changedIds.has('__SYSTEM_SYNC_DAILY_SALES__')) {
-      tasks.push(mergeRemoteSalesToLocal(false));
-    } else if (changedIds.has('__SYSTEM_SYNC_DAILY_SALES_DELTA__')) {
-      tasks.push(mergeRemoteSalesToLocal(true));
+    const hasSalesMasterChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES__');
+    const hasSalesDeltaChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES_DELTA__');
+    if (hasSalesMasterChange || hasSalesDeltaChange) {
+      const salesMasterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
+      const salesDeltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
+      const masterUpdatedAt = salesMasterRow?.updated_at ? String(salesMasterRow.updated_at) : undefined;
+      const deltaUpdatedAt = salesDeltaRow?.updated_at ? String(salesDeltaRow.updated_at) : undefined;
+
+      if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, forceFull)) {
+        tasks.push(
+          mergeRemoteSalesToLocal(true).then((didUpdate) => {
+            if (
+              deltaUpdatedAt &&
+              lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
+              masterUpdatedAt
+            ) {
+              recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
+            }
+            return didUpdate;
+          })
+        );
+      } else if (hasSalesMasterChange) {
+        tasks.push(mergeRemoteSalesToLocal(false));
+      } else if (hasSalesDeltaChange) {
+        tasks.push(mergeRemoteSalesToLocal(true));
+      }
     }
     if (changedIds.has('__SYSTEM_SYNC_BAKING_SALES__')) {
       tasks.push(mergeRemoteBakingSalesToLocal());
@@ -5525,7 +5710,8 @@ function handleRealtimeRowTrigger(
     rowId === '__SYSTEM_SYNC_DAILY_QUOTES__' ||
     rowId === '__SYSTEM_SYNC_IOT_MONITORING__' ||
     rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' ||
-    rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__'
+    rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__' ||
+    rowId === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__'
   ) {
     scheduleDebouncedRealtimeMerge(`add_${rowId}`, () => mergeRemoteAdditionalModulesToLocal([rowId]));
     return;
@@ -5604,16 +5790,27 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     if (document.visibilityState === 'visible') {
       flushPendingInspectionSyncs().catch(() => {});
       flushUniversalPendingUpserts().catch(() => {});
+      pullSalesNow(false).catch(() => {});
       pullAllRemoteToLocal(false);
+    }
+  };
+  const handleFocus = () => {
+    if (
+      document.visibilityState === 'visible' &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      pullSalesNow(false).catch(() => {});
     }
   };
   const handleOnline = () => {
     clearWorkerRateLimit();
     flushPendingInspectionSyncs().catch(() => {});
     flushUniversalPendingUpserts(true).catch(() => {});
+    pullSalesNow(false).catch(() => {});
     pullAllRemoteToLocal(false);
   };
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('focus', handleFocus);
   window.addEventListener('online', handleOnline);
 
   const applyRealtimeOccupancyUpdate = (outletIdRaw: string, dateRaw: string, rows: any[], updatedAt?: string) => {
@@ -5697,7 +5894,7 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     }
   }
 
-  // Mode Bebas Egress / 402: jalankan polling meta super ringan 90 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
+  // Mode Bebas Egress / 402: jalankan polling meta super ringan 30 detik langsung ke Cloudflare Worker & flush antrean offline tanpa membuka WebSocket Supabase
   if (shouldSkipSupabaseCloud()) {
     const intervalId = setInterval(() => {
       if (
@@ -5708,9 +5905,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 90000);
+    }, 30000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
       if (eventSource) {
         try {
@@ -5865,10 +6063,11 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 60000);
+    }, 30000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
       if (eventSource) {
         try {
@@ -5891,9 +6090,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         flushUniversalPendingUpserts().catch(() => {});
         pullAllRemoteToLocal(false);
       }
-    }, 60000);
+    }, 30000);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
       if (eventSource) {
         try {

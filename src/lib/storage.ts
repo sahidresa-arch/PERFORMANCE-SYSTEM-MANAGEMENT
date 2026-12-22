@@ -697,6 +697,40 @@ function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAsset
 // Initialize clean data structures
 // Semua fitur (sales, baking, okupansi, card inspection) murni orisinal tanpa data dummy palsu.
 
+let inMemoryCurrentUser: User | null = null;
+
+function reclaimRedundantLocalStorageSpace(): void {
+  try {
+    localStorage.removeItem(KEYS.SALES);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem('cinema_xxi_user_inspections_overrides');
+  } catch {
+    // ignore
+  }
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (
+        k &&
+        k.startsWith('cinema_xxi_occupancy_') &&
+        !k.startsWith('cinema_xxi_occupancy_records_') &&
+        k !== 'cinema_xxi_occupancy_manifest'
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export const StorageService = {
   // Config
   getConfig(): SystemConfig {
@@ -798,28 +832,86 @@ export const StorageService = {
 
   // Auth User Session
   getCurrentUser(): User | null {
-    const raw = localStorage.getItem(KEYS.USER);
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(KEYS.USER);
+    } catch {
+      raw = null;
+    }
     if (!raw || raw === 'null') {
-      return null;
+      try {
+        raw = sessionStorage.getItem(KEYS.USER);
+      } catch {
+        raw = null;
+      }
+    }
+    if (!raw || raw === 'null') {
+      return inMemoryCurrentUser;
     }
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      inMemoryCurrentUser = parsed;
+      return parsed;
     } catch {
-      return null;
+      return inMemoryCurrentUser;
     }
   },
 
   setCurrentUser(user: User | null) {
+    inMemoryCurrentUser = user;
     if (user) {
-      localStorage.setItem(KEYS.USER, JSON.stringify(user));
+      const serialized = JSON.stringify(user);
+      try {
+        localStorage.setItem(KEYS.USER, serialized);
+      } catch {
+        reclaimRedundantLocalStorageSpace();
+        try {
+          localStorage.setItem(KEYS.USER, serialized);
+        } catch {
+          try {
+            localStorage.removeItem(RECENT_SALES_KEY);
+            localStorage.removeItem(RECENT_INSPECTIONS_KEY);
+          } catch {
+            // ignore
+          }
+          try {
+            localStorage.setItem(KEYS.USER, serialized);
+          } catch {
+            try {
+              sessionStorage.setItem(KEYS.USER, serialized);
+            } catch {
+              // In-memory session keeps login working even when browser storage is full
+            }
+          }
+        }
+      }
     } else {
-      localStorage.removeItem(KEYS.USER);
+      try {
+        localStorage.removeItem(KEYS.USER);
+      } catch {
+        // ignore
+      }
+      try {
+        sessionStorage.removeItem(KEYS.USER);
+      } catch {
+        // ignore
+      }
     }
     this.broadcastChange('auth');
   },
 
   resetSession() {
-    localStorage.removeItem(KEYS.USER);
+    inMemoryCurrentUser = null;
+    try {
+      localStorage.removeItem(KEYS.USER);
+    } catch {
+      // ignore
+    }
+    try {
+      sessionStorage.removeItem(KEYS.USER);
+    } catch {
+      // ignore
+    }
     this.broadcastChange('auth');
   },
 
@@ -6406,6 +6498,57 @@ export const StorageService = {
     }
     const list = curList.filter((r) => r.id !== id);
     return this.saveToiletDamageHistoryList(list);
+  },
+
+  getInspectionHiddenOutletsState(): { ids: string[]; updatedAt: string } {
+    try {
+      const raw = localStorage.getItem('cinema_xxi_inspection_hidden_outlets');
+      if (!raw) return { ids: [], updatedAt: '' };
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const clean = Array.from(
+          new Set(parsed.map((v) => String(v || '').trim()).filter(Boolean))
+        );
+        return { ids: clean, updatedAt: '' };
+      }
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.ids)) {
+        const clean: string[] = Array.from(
+          new Set<string>(parsed.ids.map((v: any) => String(v || '').trim()).filter(Boolean))
+        );
+        return { ids: clean, updatedAt: String(parsed.updatedAt || '') };
+      }
+      return { ids: [], updatedAt: '' };
+    } catch {
+      return { ids: [], updatedAt: '' };
+    }
+  },
+
+  getInspectionHiddenOutletIds(): string[] {
+    return this.getInspectionHiddenOutletsState().ids;
+  },
+
+  saveInspectionHiddenOutletIds(
+    ids: string[],
+    skipSync = false,
+    updatedAtOverride?: string
+  ): string[] {
+    const clean = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
+    const nextUpdatedAt = updatedAtOverride || new Date().toISOString();
+    try {
+      localStorage.setItem(
+        'cinema_xxi_inspection_hidden_outlets',
+        JSON.stringify({ ids: clean, updatedAt: nextUpdatedAt })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+    this.broadcastChange('inspection-hidden-outlets');
+    if (!skipSync) {
+      import('./supabase')
+        .then((m) => m.syncAdditionalModulesToSupabase(['inspection_hidden_outlets']))
+        .catch(() => {});
+    }
+    return clean;
   },
 };
 
