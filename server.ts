@@ -283,7 +283,6 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
 
 const LIVE_WORKER_ENDPOINTS = [
   'https://performance-system-management.bdv3.workers.dev/api/sync/query',
-  'https://performance-system-management-v2.bdv3.workers.dev/api/sync/query',
 ];
 
 const workerEndpointBackoffUntil = new Map<string, number>();
@@ -364,7 +363,7 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
   const hasCachedData =
     Object.keys(syncStore.cinema_sales).length > 0 ||
     Object.keys(syncStore.cinema_occupancy).length > 0;
-  const bridgeCooldownMs = hasCachedData ? 300000 : 120000;
+  const bridgeCooldownMs = hasCachedData ? 600000 : 180000;
   if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < bridgeCooldownMs)) {
     return;
   }
@@ -854,23 +853,27 @@ async function startServer() {
         if (table === 'cinema_sales') {
           targetTable[id] = smartMergeSalesRow(existing, normalized);
 
-          // Atomic Server-Side Cross-Merge: whenever DELTA or __INSP_DATE_ is upserted, immediately merge into Master
+          // Atomic Server-Side Cross-Merge: whenever DELTA or __INSP_DATE_ is upserted, immediately merge into Master (and _DELTA__)
           if ((id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' || id.startsWith('__INSP_DATE_')) && Array.isArray(normalized.shows)) {
-            const masterId = '__SYSTEM_SYNC_INSPECTIONS__';
-            const existingMaster = targetTable[masterId] || {
-              id: masterId,
-              outlet_id: '__SYSTEM_SYNC__',
-              date: '2026-01-01',
-              shows: [],
-              updated_at: normalized.updated_at,
-            };
-            targetTable[masterId] = smartMergeSalesRow(existingMaster, {
-              ...existingMaster,
-              id: masterId,
-              shows: normalized.shows,
-              updated_at: normalized.updated_at,
-            });
-            updatedRows.push(targetTable[masterId]);
+            const syncTargets = id.startsWith('__INSP_DATE_')
+              ? ['__SYSTEM_SYNC_INSPECTIONS__', '__SYSTEM_SYNC_INSPECTIONS_DELTA__']
+              : ['__SYSTEM_SYNC_INSPECTIONS__'];
+            for (const masterId of syncTargets) {
+              const existingMaster = targetTable[masterId] || {
+                id: masterId,
+                outlet_id: '__SYSTEM_SYNC__',
+                date: '2026-01-01',
+                shows: [],
+                updated_at: normalized.updated_at,
+              };
+              targetTable[masterId] = smartMergeSalesRow(existingMaster, {
+                ...existingMaster,
+                id: masterId,
+                shows: normalized.shows,
+                updated_at: normalized.updated_at,
+              });
+              updatedRows.push(targetTable[masterId]);
+            }
           } else if (id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__' && Array.isArray(normalized.shows)) {
             const masterId = '__SYSTEM_SYNC_DAILY_SALES__';
             const existingMaster = targetTable[masterId] || {

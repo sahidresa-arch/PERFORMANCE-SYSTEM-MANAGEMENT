@@ -846,46 +846,6 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         setHasSyncedRemoteAssets(true);
       });
 
-    const runLiveInspectionSync = () => {
-      if (document.visibilityState !== 'visible') return;
-      import('../../lib/supabase')
-        .then(async (m) => {
-          if (m.isWorkerRateLimited()) return;
-          if (StorageService.getPendingInspectionSyncIds().length > 0) {
-            await m.flushPendingInspectionSyncs().catch(() => null);
-            refreshPendingSyncCount();
-          }
-          await m.pullAllRemoteToLocal(false);
-          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
-          reloadInspections();
-          reloadDamageHistory();
-        })
-        .catch(() => {});
-    };
-
-    const handleReconnectOrVisible = () => {
-      if (document.visibilityState !== 'visible') return;
-      import('../../lib/supabase')
-        .then(async (m) => {
-          if (m.isWorkerRateLimited()) return;
-          if (StorageService.getPendingInspectionSyncIds().length > 0) {
-            await m.flushPendingInspectionSyncs().catch(() => null);
-            if (outletToHeal) {
-              await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
-            }
-          }
-          await m.pullAllRemoteToLocal(false);
-          StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
-          reloadInspections();
-          reloadToiletAssets();
-          reloadDamageHistory();
-          refreshPendingSyncCount();
-        })
-        .catch(() => {});
-    };
-
-    const liveInterval = setInterval(runLiveInspectionSync, 90000);
-
     const retryPendingInterval = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -900,7 +860,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           refreshPendingSyncCount();
         })
         .catch(() => {});
-    }, 25000);
+    }, 60000);
 
     const handleStorageUpdate = (e: any) => {
       const isNativeStorageEvent = e instanceof StorageEvent;
@@ -933,15 +893,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
 
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
-    window.addEventListener('online', handleReconnectOrVisible);
-    document.addEventListener('visibilitychange', handleReconnectOrVisible);
     return () => {
-      clearInterval(liveInterval);
       clearInterval(retryPendingInterval);
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
-      window.removeEventListener('online', handleReconnectOrVisible);
-      document.removeEventListener('visibilitychange', handleReconnectOrVisible);
     };
   }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, reloadDamageHistory, reloadHiddenOutlets, refreshPendingSyncCount]);
 

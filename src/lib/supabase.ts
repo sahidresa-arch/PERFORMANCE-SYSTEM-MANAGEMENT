@@ -2097,19 +2097,6 @@ export async function syncInspectionToSupabaseDetailed(
       { onConflict: 'id' }
     );
 
-    // 1b. Cloud Mirror Fan-out: Pastikan backup per-show juga terkirim ke seluruh Worker cadangan (v1 & v2)
-    // agar Admin tetap bisa menarik data jika HP cleaner terhubung ke node/domain berbeda.
-    void broadcastPerShowBackupToCloudNodes([
-      {
-        id: perOutletDateRowId,
-        outlet_id: normalizedRecord.outletId,
-        date: normalizedRecord.date,
-        shows: lightweightDeltaPayload,
-        updated_at: nowIso,
-      },
-      perShowBackupRow,
-    ]);
-
     const workerSynced = Boolean(perDateUpsertRes?.workerSynced);
     const cloudSynced = Boolean(perDateUpsertRes?.cloudSynced);
     const billingRestricted = Boolean(
@@ -2117,69 +2104,85 @@ export async function syncInspectionToSupabaseDetailed(
     );
     const saved = workerSynced || cloudSynced || !perDateUpsertRes?.error;
 
+    // 1b. Hanya kirim cadangan lintas-node jika node utama gagal ATAU saat berjalan dari preview/Express bridge.
+    if (!workerSynced || isPreviewBridgeHost()) {
+      void broadcastPerShowBackupToCloudNodes([
+        {
+          id: perOutletDateRowId,
+          outlet_id: normalizedRecord.outletId,
+          date: normalizedRecord.date,
+          shows: lightweightDeltaPayload,
+          updated_at: nowIso,
+        },
+        perShowBackupRow,
+      ]);
+    }
+
     if (cloudSynced || workerSynced) {
       StorageService.clearInspectionPendingSync(
         lightweightDeltaPayload.map((item) => item.id)
       );
     } else {
-      // Jadwalkan auto-retry cepat di background agar Worker tetap dicoba ulang meski Supabase Cloud restricted
+      // Jadwalkan auto-retry di background agar Worker tetap dicoba ulang
       setTimeout(() => {
         flushPendingInspectionSyncs().catch(() => {});
-      }, 2500);
+      }, 4000);
       setTimeout(() => {
         flushPendingInspectionSyncs().catch(() => {});
-      }, 7500);
+      }, 12000);
     }
 
-    // 2. Non-blocking background sync ke _DELTA__ agar tidak menahan UI cleaner
-    Promise.resolve(
-      client.from('cinema_sales').upsert(
-        [
-          {
-            id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
-            outlet_id: '__SYSTEM_SYNC__',
-            date: '2026-01-01',
-            shows: lightweightDeltaPayload as any,
-            updated_at: nowIso,
-          },
-        ],
-        { onConflict: 'id' }
-      )
-    ).catch(() => {});
-
-    // 3. Debounce Master Archive singkat (300ms) sebagai arsip cadangan
-    for (const item of lightweightDeltaPayload) {
-      pendingArchiveInspections.set(item.id, item);
-    }
-    if (inspectionArchiveTimer) {
-      clearTimeout(inspectionArchiveTimer);
-    }
-    inspectionArchiveTimer = setTimeout(async () => {
-      inspectionArchiveTimer = null;
-      try {
-        const archiveClient = getSupabase();
-        if (!archiveClient || pendingArchiveInspections.size === 0) return;
-        const archiveIso = new Date().toISOString();
-        const batchToMerge = Array.from(pendingArchiveInspections.values());
-        pendingArchiveInspections.clear();
-
-        recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', archiveIso, true);
-        await archiveClient.from('cinema_sales').upsert(
+    // 2 & 3. Server Worker & Express sudah auto-merge __INSP_DATE_* ke _DELTA__ dan Master secara atomik;
+    // hanya kirim request _DELTA__/Master terpisah jika Supabase Cloud aktif atau Worker utama gagal.
+    if (!workerSynced || !shouldSkipSupabaseCloud()) {
+      Promise.resolve(
+        client.from('cinema_sales').upsert(
           [
             {
-              id: '__SYSTEM_SYNC_INSPECTIONS__',
+              id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
               outlet_id: '__SYSTEM_SYNC__',
               date: '2026-01-01',
-              shows: batchToMerge as any,
-              updated_at: archiveIso,
+              shows: lightweightDeltaPayload as any,
+              updated_at: nowIso,
             },
           ],
           { onConflict: 'id' }
-        );
-      } catch (err) {
-        console.warn('Debounced inspection archive sync error:', err);
+        )
+      ).catch(() => {});
+
+      for (const item of lightweightDeltaPayload) {
+        pendingArchiveInspections.set(item.id, item);
       }
-    }, 300);
+      if (inspectionArchiveTimer) {
+        clearTimeout(inspectionArchiveTimer);
+      }
+      inspectionArchiveTimer = setTimeout(async () => {
+        inspectionArchiveTimer = null;
+        try {
+          const archiveClient = getSupabase();
+          if (!archiveClient || pendingArchiveInspections.size === 0) return;
+          const archiveIso = new Date().toISOString();
+          const batchToMerge = Array.from(pendingArchiveInspections.values());
+          pendingArchiveInspections.clear();
+
+          recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', archiveIso, true);
+          await archiveClient.from('cinema_sales').upsert(
+            [
+              {
+                id: '__SYSTEM_SYNC_INSPECTIONS__',
+                outlet_id: '__SYSTEM_SYNC__',
+                date: '2026-01-01',
+                shows: batchToMerge as any,
+                updated_at: archiveIso,
+              },
+            ],
+            { onConflict: 'id' }
+          );
+        } catch (err) {
+          console.warn('Debounced inspection archive sync error:', err);
+        }
+      }, 300);
+    }
 
     return { saved, cloudSynced, workerSynced, billingRestricted };
   } catch (e) {
@@ -2338,32 +2341,37 @@ export async function flushPendingInspectionSyncs(): Promise<{
         .from('cinema_sales')
         .upsert(perDateOutletRows, { onConflict: 'id' });
 
-      void broadcastPerShowBackupToCloudNodes(perDateOutletRows);
-
       const workerSynced = Boolean(perDateRes?.workerSynced);
       const cloudSynced = Boolean(perDateRes?.cloudSynced);
       const billingRestricted = Boolean(
         perDateRes?.billingRestricted || isSupabaseBillingRestricted()
       );
+
+      if (!workerSynced || isPreviewBridgeHost()) {
+        void broadcastPerShowBackupToCloudNodes(perDateOutletRows);
+      }
+
       if (cloudSynced || workerSynced) {
         StorageService.clearInspectionPendingSync(coveredIds);
 
-        // Non-blocking update ke _DELTA__ setelah row atomik berhasil masuk ke Server
-        recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
-        Promise.resolve(
-          client.from('cinema_sales').upsert(
-            [
-              {
-                id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
-                outlet_id: '__SYSTEM_SYNC__',
-                date: '2026-01-01',
-                shows: flatPayload.slice(-500) as any,
-                updated_at: nowIso,
-              },
-            ],
-            { onConflict: 'id' }
-          )
-        ).catch(() => {});
+        // Hanya kirim upsert _DELTA__ terpisah jika Worker gagal atau Supabase Cloud aktif
+        if (!workerSynced || !shouldSkipSupabaseCloud()) {
+          recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS_DELTA__', nowIso, true);
+          Promise.resolve(
+            client.from('cinema_sales').upsert(
+              [
+                {
+                  id: '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
+                  outlet_id: '__SYSTEM_SYNC__',
+                  date: '2026-01-01',
+                  shows: flatPayload.slice(-500) as any,
+                  updated_at: nowIso,
+                },
+              ],
+              { onConflict: 'id' }
+            )
+          ).catch(() => {});
+        }
 
         return {
           flushed: coveredIds.length,
@@ -2577,9 +2585,20 @@ export async function fetchInspectionsByDateFromSupabase(
 }
 
 const lastAutoPushedInspectionMap = new Map<string, number>();
+const lastDateInspPullMap = new Map<string, number>();
 
-export async function mergeRemoteInspectionsForDateToLocal(date: string): Promise<boolean> {
+export async function mergeRemoteInspectionsForDateToLocal(
+  date: string,
+  force = false
+): Promise<boolean> {
   if (!date) return false;
+  const nowDatePull = Date.now();
+  const prevDatePull = lastDateInspPullMap.get(date) || 0;
+  if (!force && nowDatePull - prevDatePull < 45000) {
+    return false;
+  }
+  lastDateInspPullMap.set(date, nowDatePull);
+
   const remoteList = await fetchInspectionsByDateFromSupabase(date);
   const currentLocal = StorageService.getInspections();
 
@@ -2620,27 +2639,31 @@ export async function mergeRemoteInspectionsForDateToLocal(date: string): Promis
     StorageService.broadcastChange('inspection');
   }
 
-  // Auto-heal lokal -> server untuk tanggal aktif jika ada ceklis di HP yang belum masuk __INSP_DATE_
+  // Auto-heal lokal -> server HANYA untuk item yang memang masih berstatus pending di perangkat ini
+  // (mencegah loop N-request per outlet saat Admin membuka dashboard)
   if (Array.isArray(remoteList) && !isWorkerRateLimited()) {
-    const nowMs = Date.now();
-    const missingForDate = finalList.filter((l) => {
-      if (!l || !l.id || l.date !== date) return false;
-      const lastAttempt = lastAutoPushedInspectionMap.get(l.id) || 0;
-      if (nowMs - lastAttempt < 60000) return false;
-      const rem = remoteMap.get(l.id);
-      if (!rem) return true;
-      const locTs = (l as any).updatedAt ? new Date((l as any).updatedAt).getTime() : 0;
-      const remTs = (rem as any).updatedAt ? new Date((rem as any).updatedAt).getTime() : 0;
-      return locTs > remTs;
-    });
+    const pendingSet = new Set(StorageService.getPendingInspectionSyncIds());
+    if (pendingSet.size > 0) {
+      const nowMs = Date.now();
+      const missingForDate = finalList.filter((l) => {
+        if (!l || !l.id || l.date !== date || !pendingSet.has(l.id)) return false;
+        const lastAttempt = lastAutoPushedInspectionMap.get(l.id) || 0;
+        if (nowMs - lastAttempt < 120000) return false;
+        const rem = remoteMap.get(l.id);
+        if (!rem) return true;
+        const locTs = (l as any).updatedAt ? new Date((l as any).updatedAt).getTime() : 0;
+        const remTs = (rem as any).updatedAt ? new Date((rem as any).updatedAt).getTime() : 0;
+        return locTs > remTs;
+      });
 
-    if (missingForDate.length > 0) {
-      for (const item of missingForDate) {
-        lastAutoPushedInspectionMap.set(item.id, nowMs);
-      }
-      const groupedOutlets = Array.from(new Set(missingForDate.map((i) => i.outletId)));
-      for (const oId of groupedOutlets) {
-        pushLocalInspectionsForOutletDate(oId, date).catch(() => {});
+      if (missingForDate.length > 0) {
+        for (const item of missingForDate) {
+          lastAutoPushedInspectionMap.set(item.id, nowMs);
+        }
+        const groupedOutlets = Array.from(new Set(missingForDate.map((i) => i.outletId)));
+        for (const oId of groupedOutlets) {
+          pushLocalInspectionsForOutletDate(oId, date).catch(() => {});
+        }
       }
     }
   }
@@ -2650,11 +2673,13 @@ export async function mergeRemoteInspectionsForDateToLocal(date: string): Promis
 
 async function broadcastPerShowBackupToCloudNodes(rows: any[]): Promise<void> {
   if (!Array.isArray(rows) || rows.length === 0) return;
-  const targets = new Set<string>();
-  targets.add('/api/sync/upsert');
-  for (const origin of LIVE_WORKER_ORIGINS) {
-    if (origin) targets.add(`${origin}/api/sync/upsert`);
-  }
+  if (isWorkerRateLimited()) return;
+  const currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
+  const targetOrigin = LIVE_WORKER_ORIGINS[0];
+  // Jangan tembak ulang domain yang sama atau worker v2 pada akun Cloudflare yang sama (hemat kuota 100k/hari)
+  if (!targetOrigin || targetOrigin === currentOrigin) return;
+  if (Date.now() < (workerEndpointBackoffUntil.get(targetOrigin) || 0)) return;
+
   const payload = JSON.stringify({
     table: 'cinema_sales',
     records: rows,
@@ -2662,16 +2687,12 @@ async function broadcastPerShowBackupToCloudNodes(rows: any[]): Promise<void> {
     returnFull: false,
   });
 
-  await Promise.allSettled(
-    Array.from(targets).map((url) =>
-      fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-        signal: AbortSignal.timeout(10000),
-      }).catch(() => null)
-    )
-  );
+  await fetch(`${targetOrigin}/api/sync/upsert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: payload,
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
 }
 
 export interface CloudRecoveryShowDetail {
@@ -2849,15 +2870,12 @@ export async function scanPendingOutletsInCloudForDate(
     }
   };
 
+  const currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
   const tasks: Promise<any>[] = [querySyncEndpoint('', 'Server Pusat')];
-  LIVE_WORKER_ORIGINS.forEach((origin, idx) => {
-    if (!origin) return;
-    const isCurrentOrigin =
-      typeof window !== 'undefined' && window.location?.origin === origin;
-    if (!isCurrentOrigin) {
-      tasks.push(querySyncEndpoint(origin, `Cloud Worker ${idx + 1}`));
-    }
-  });
+  // Pada mode Express/preview, juga cek Worker utama; hindari menembak -v2 otomatis kecuali berbeda origin & non-Express
+  if (LIVE_WORKER_ORIGINS[0] && currentOrigin !== LIVE_WORKER_ORIGINS[0]) {
+    tasks.push(querySyncEndpoint(LIVE_WORKER_ORIGINS[0], 'Cloud Worker 1'));
+  }
 
   if (supabaseInstance && !isSupabaseBillingRestricted()) {
     tasks.push(
@@ -4768,7 +4786,7 @@ export async function pullMaintenanceNow(): Promise<{
 
 let inFlightSalesPull: Promise<boolean> | null = null;
 let lastSalesPullNowMs = 0;
-const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 15000 : 5000;
+const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 30000 : 60000;
 const SALES_DELTA_MAX_GAP_MS = 48 * 60 * 60 * 1000;
 
 function canUseDeltaOnlySalesSync(
@@ -5304,7 +5322,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 60000 : 30000;
+const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 90000 : 120000;
 
 export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   const client = getSupabase();
@@ -6203,6 +6221,7 @@ function handleRealtimeRowTrigger(
 export interface RealtimeSyncOptions {
   outletId?: string;
   isOutletScoped?: boolean;
+  isAuthenticated?: boolean;
 }
 
 /**
@@ -6216,9 +6235,14 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
 
   const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
   const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
+  const isAuthenticated = options?.isAuthenticated !== false;
 
   const isPreviewMode = isPreviewBridgeHost();
-  const pollIntervalMs = isPreviewMode ? 90000 : 60000;
+  // Hemat kuota Cloudflare Workers (100k/hari):
+  // - Belum login: jangan jalankan polling interval berulang
+  // - Cleaner/Manager: polling tiap 5 menit (300 detik)
+  // - Admin/QC/Supervisor: polling tiap 3 menit (180 detik)
+  const pollIntervalMs = isOutletScoped ? 300000 : 180000;
   let initialSyncTimer: ReturnType<typeof setTimeout> | null = null;
   let cancelled = false;
 
@@ -6227,13 +6251,13 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     flushPendingInspectionSyncs().catch(() => {});
     flushUniversalPendingUpserts().catch(() => {});
     pullAllRemoteToLocal(false).finally(() => {
-      if (!cancelled) {
+      if (!cancelled && isAuthenticated) {
         seedInternalServerFromLocalDevice();
       }
     });
   };
 
-  // 1. Pada preview/dev, beri jeda 1.8 detik agar seluruh modul halaman selesai dimuat sebelum request sinkronisasi berjalan
+  // 1. Beri jeda di preview agar seluruh modul selesai dimuat sebelum sinkronisasi berjalan
   if (isPreviewMode) {
     initialSyncTimer = setTimeout(runInitialSync, 1800);
   } else {
@@ -6247,6 +6271,13 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     }
   };
 
+  if (!isAuthenticated) {
+    return () => {
+      cancelled = true;
+      clearInitialSyncTimer();
+    };
+  }
+
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') {
       flushPendingInspectionSyncs().catch(() => {});
@@ -6255,13 +6286,7 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     }
   };
   const handleFocus = () => {
-    if (isPreviewMode) return;
-    if (
-      document.visibilityState === 'visible' &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false)
-    ) {
-      pullSalesNow(false).catch(() => {});
-    }
+    // Dihandle oleh visibilitychange + cooldown agar tidak spam request saat pindah jendela
   };
   const handleOnline = () => {
     clearWorkerRateLimit();

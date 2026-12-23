@@ -931,22 +931,25 @@ export default {
               markDirty('cinema_sales', id, targetTable[id]);
 
               // Atomic Server-Side Cross-Merge:
-              // - __INSP_DATE_* merges into _DELTA__ (~lightweight) so awaited cleaner submits never burn CPU on the huge Master row.
-              // - __SYSTEM_SYNC_INSPECTIONS_DELTA__ merges into Master archive.
+              // - __INSP_DATE_* merges into _DELTA__ and Master in 1 request so cleaner submits don't need extra HTTP calls.
               if (id.startsWith('__INSP_DATE_')) {
-                const deltaId = '__SYSTEM_SYNC_INSPECTIONS_DELTA__';
-                const deltaExisting = targetTable[deltaId] || {
-                  id: deltaId,
-                  outlet_id: '__SYSTEM_SYNC__',
-                  date: '2026-01-01',
-                  shows: [],
-                  updated_at: normalized.updated_at,
-                };
-                targetTable[deltaId] = smartMergeSalesRow(deltaExisting, {
-                  ...normalized,
-                  id: deltaId,
-                });
-                markDirty('cinema_sales', deltaId, targetTable[deltaId]);
+                for (const targetSyncId of [
+                  '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
+                  '__SYSTEM_SYNC_INSPECTIONS__',
+                ]) {
+                  const targetExisting = targetTable[targetSyncId] || {
+                    id: targetSyncId,
+                    outlet_id: '__SYSTEM_SYNC__',
+                    date: '2026-01-01',
+                    shows: [],
+                    updated_at: normalized.updated_at,
+                  };
+                  targetTable[targetSyncId] = smartMergeSalesRow(targetExisting, {
+                    ...normalized,
+                    id: targetSyncId,
+                  });
+                  markDirty('cinema_sales', targetSyncId, targetTable[targetSyncId]);
+                }
               } else if (id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
                 const masterId = '__SYSTEM_SYNC_INSPECTIONS__';
                 const masterExisting = targetTable[masterId] || {

@@ -296,6 +296,7 @@ export default function App() {
         cleanupSupabase = m.setupSupabaseRealtimeSync({
           outletId: currentUser?.outletId,
           isOutletScoped,
+          isAuthenticated: Boolean(currentUser),
         });
       })
       .catch(() => {});
