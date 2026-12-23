@@ -118,7 +118,28 @@ export async function processInspectionPhoto(
   }
 }
 
+let cachedDriveStatus: { value: DriveConfigStatus; fetchedAt: number } | null = null;
+const DRIVE_CFG_CACHE_KEY = 'cinema_xxi_drive_cfg_cache_v1';
+
 export async function fetchDriveConfigStatus(isAdmin = false): Promise<DriveConfigStatus> {
+  if (!isAdmin) {
+    const now = Date.now();
+    if (cachedDriveStatus && now - cachedDriveStatus.fetchedAt < 15 * 60 * 1000) {
+      return cachedDriveStatus.value;
+    }
+    try {
+      const raw = sessionStorage.getItem(DRIVE_CFG_CACHE_KEY);
+      if (raw) {
+        const parsedCache = JSON.parse(raw);
+        if (parsedCache?.value && now - Number(parsedCache.fetchedAt || 0) < 15 * 60 * 1000) {
+          cachedDriveStatus = parsedCache;
+          return parsedCache.value as DriveConfigStatus;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
   try {
     const resp = await fetch('/api/drive/config', {
       headers: isAdmin ? { 'x-user-role': 'admin' } : {},
@@ -133,7 +154,16 @@ export async function fetchDriveConfigStatus(isAdmin = false): Promise<DriveConf
     if (!resp.ok || !parsed || typeof parsed.configured !== 'boolean') {
       return { configured: false, rootFolder: 'Inspeksi Toilet XXI', source: 'none' };
     }
-    return parsed as DriveConfigStatus;
+    const result = parsed as DriveConfigStatus;
+    if (!isAdmin) {
+      cachedDriveStatus = { value: result, fetchedAt: Date.now() };
+      try {
+        sessionStorage.setItem(DRIVE_CFG_CACHE_KEY, JSON.stringify(cachedDriveStatus));
+      } catch {
+        // ignore
+      }
+    }
+    return result;
   } catch {
     return { configured: false, rootFolder: 'Inspeksi Toilet XXI', source: 'none' };
   }

@@ -282,10 +282,18 @@ export function getWorkerRateLimitUntil(): number {
 
 function markWorkerRateLimited(origin?: string): void {
   const until = Date.now() + 60 * 1000;
-  workerGlobalRateLimitUntil = until;
+  const currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
+  const isExternalOrigin = Boolean(origin && currentOrigin && origin !== currentOrigin);
+
   if (origin) {
-    workerEndpointBackoffUntil.set(origin, until);
+    workerEndpointBackoffUntil.set(origin, isExternalOrigin ? Date.now() + 30 * 60 * 1000 : until);
   }
+  // Jangan blokir mesin sinkronisasi same-origin (Express/Cloud Run/Node) hanya karena Worker eksternal kena 429/1027
+  if (isExternalOrigin) {
+    return;
+  }
+
+  workerGlobalRateLimitUntil = until;
   if (typeof window !== 'undefined') {
     safeSetLocalStorageItem(WORKER_429_UNTIL_KEY, String(until));
     try {
@@ -475,7 +483,8 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15000),
       });
-      if (resp.status === 429) {
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.status === 429 || (url.startsWith('http') && !contentType.includes('application/json'))) {
         const origin = url.startsWith('http')
           ? new URL(url).origin
           : typeof window !== 'undefined'
@@ -491,7 +500,7 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
           // ignore
         }
       }
-      if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+      if (resp.ok && contentType.includes('application/json')) {
         clearWorkerRateLimit();
         return await resp.json();
       }
@@ -570,7 +579,8 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
         setTimeout(() => resolve(null), 15000)
       );
       const resp = await Promise.race([fetchPromise, timeoutPromise]);
-      if (resp && resp.status === 429) {
+      const contentType = resp ? resp.headers.get('content-type') || '' : '';
+      if (resp && (resp.status === 429 || (url.startsWith('http') && !contentType.includes('application/json')))) {
         const origin = url.startsWith('http')
           ? new URL(url).origin
           : typeof window !== 'undefined'
@@ -586,7 +596,7 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
           // ignore
         }
       }
-      if (resp && resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+      if (resp && resp.ok && contentType.includes('application/json')) {
         clearWorkerRateLimit();
         const json = await resp.json();
         return { ok: true, data: json.data };
@@ -2524,16 +2534,19 @@ export async function pushLocalInspectionsForOutletDate(
  * agar semua 260+ outlet tampil akurat di Dashboard tanpa pernah terhapus batas 240 item Delta.
  */
 export async function fetchInspectionsByDateFromSupabase(
-  date: string
+  date: string,
+  outletId?: string
 ): Promise<ToiletInspectionRecord[] | null> {
   const client = getSupabase();
   if (!client || !date) return null;
 
   try {
     const map = new Map<string, ToiletInspectionRecord>();
+    const normScopedOutlet = outletId ? resolveMigratedOutletId(outletId) : '';
     const absorbItem = (rawItem: any) => {
       const item = normalizeInspectionItem(rawItem);
       if (!item || item.date !== date) return;
+      if (normScopedOutlet && item.outletId !== normScopedOutlet) return;
       const prev = map.get(item.id);
       if (!prev) {
         map.set(item.id, item);
@@ -2546,17 +2559,29 @@ export async function fetchInspectionsByDateFromSupabase(
       }
     };
 
-    const [perDateRes, deltaRes] = await Promise.all([
-      client
+    if (normScopedOutlet) {
+      // Cleaner / Manager: cukup 1 query spesifik ke outlet-nya sendiri (~2KB)
+      const perOutletRes = await client
         .from('cinema_sales')
         .select('id, shows, updated_at')
-        .like('id', `__INSP_DATE_${date}__%`),
-      client
-        .from('cinema_sales')
-        .select('id, shows, updated_at')
-        .eq('id', '__SYSTEM_SYNC_INSPECTIONS_DELTA__')
-        .maybeSingle(),
-    ]);
+        .eq('id', `__INSP_DATE_${date}__${normScopedOutlet}`)
+        .maybeSingle();
+      if (perOutletRes?.data?.id && perOutletRes?.data?.updated_at) {
+        recordSyncTimestamp(String(perOutletRes.data.id), String(perOutletRes.data.updated_at), false);
+      }
+      if (Array.isArray(perOutletRes?.data?.shows)) {
+        for (const item of perOutletRes.data.shows) {
+          absorbItem(item);
+        }
+      }
+      return Array.from(map.values());
+    }
+
+    // Admin / QC: cukup 1 query __INSP_DATE_{date}__% (tidak perlu double query ke _DELTA__)
+    const perDateRes = await client
+      .from('cinema_sales')
+      .select('id, shows, updated_at')
+      .like('id', `__INSP_DATE_${date}__%`);
 
     if (Array.isArray(perDateRes?.data)) {
       for (const row of perDateRes.data) {
@@ -2568,12 +2593,6 @@ export async function fetchInspectionsByDateFromSupabase(
             absorbItem(item);
           }
         }
-      }
-    }
-
-    if (deltaRes?.data && Array.isArray(deltaRes.data.shows)) {
-      for (const item of deltaRes.data.shows) {
-        absorbItem(item);
       }
     }
 
@@ -2589,17 +2608,20 @@ const lastDateInspPullMap = new Map<string, number>();
 
 export async function mergeRemoteInspectionsForDateToLocal(
   date: string,
-  force = false
+  force = false,
+  outletId?: string
 ): Promise<boolean> {
   if (!date) return false;
+  const normScopedOutlet = outletId ? resolveMigratedOutletId(outletId) : '';
+  const pullCacheKey = `${date}::${normScopedOutlet || 'ALL'}`;
   const nowDatePull = Date.now();
-  const prevDatePull = lastDateInspPullMap.get(date) || 0;
-  if (!force && nowDatePull - prevDatePull < 45000) {
+  const prevDatePull = lastDateInspPullMap.get(pullCacheKey) || 0;
+  if (!force && nowDatePull - prevDatePull < 90000) {
     return false;
   }
-  lastDateInspPullMap.set(date, nowDatePull);
+  lastDateInspPullMap.set(pullCacheKey, nowDatePull);
 
-  const remoteList = await fetchInspectionsByDateFromSupabase(date);
+  const remoteList = await fetchInspectionsByDateFromSupabase(date, normScopedOutlet || undefined);
   const currentLocal = StorageService.getInspections();
 
   const remoteMap = new Map<string, ToiletInspectionRecord>();
@@ -4786,7 +4808,7 @@ export async function pullMaintenanceNow(): Promise<{
 
 let inFlightSalesPull: Promise<boolean> | null = null;
 let lastSalesPullNowMs = 0;
-const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 30000 : 60000;
+const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 45000 : 90000;
 const SALES_DELTA_MAX_GAP_MS = 48 * 60 * 60 * 1000;
 
 function canUseDeltaOnlySalesSync(
@@ -5322,7 +5344,18 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 90000 : 120000;
+const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 120000 : 180000;
+
+const activeSyncProfile = {
+  isAuthenticated: false,
+  userRole: '',
+  outletId: '',
+};
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   const client = getSupabase();
@@ -5345,16 +5378,50 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
   }
 
   try {
-    // Hanya 1 query super ringan (~400 Bytes) untuk mengecek id & updated_at tanpa mengunduh JSONB 'shows'
-    const { data: metaRows, error: metaErr } = await client
-      .from('cinema_sales')
-      .select('id, updated_at')
-      .like('id', '__SYSTEM_SYNC_%');
+    const isUnauth = !activeSyncProfile.isAuthenticated && !forceFull;
+    const isCleanerOnly =
+      activeSyncProfile.isAuthenticated &&
+      activeSyncProfile.userRole === 'cleaner' &&
+      !forceFull;
+    const todayStr = getLocalTodayIso();
+    const cleanerOutletId = activeSyncProfile.outletId
+      ? resolveMigratedOutletId(activeSyncProfile.outletId)
+      : '';
+    const cleanerInspRowId = cleanerOutletId ? `__INSP_DATE_${todayStr}__${cleanerOutletId}` : '';
 
+    // 1. Query metadata ringan sesuai peran user (hemat 80%+ traffic untuk 700 user!)
+    let metaRes: any;
+    if (isUnauth) {
+      metaRes = await client
+        .from('cinema_sales')
+        .select('id, updated_at')
+        .in('id', ['__SYSTEM_SYNC_USERS__', '__SYSTEM_SYNC_OUTLETS__', '__SYSTEM_SYNC_AREAS__']);
+    } else if (isCleanerOnly) {
+      const cleanerMetaIds = [
+        '__SYSTEM_SYNC_USERS__',
+        '__SYSTEM_SYNC_OUTLETS__',
+        '__SYSTEM_SYNC_AREAS__',
+        '__SYSTEM_SYNC_TOILET_ASSETS__',
+        '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+        ...(cleanerInspRowId ? [cleanerInspRowId] : []),
+      ];
+      metaRes = await client
+        .from('cinema_sales')
+        .select('id, updated_at')
+        .in('id', cleanerMetaIds);
+    } else {
+      metaRes = await client
+        .from('cinema_sales')
+        .select('id, updated_at')
+        .like('id', '__SYSTEM_SYNC_%');
+    }
+
+    const metaRows = metaRes?.data;
+    const metaErr = metaRes?.error;
     if (metaErr || !Array.isArray(metaRows)) return;
 
-    // Jika database Supabase baru benar-benar masih kosong (0 baris __SYSTEM_SYNC_), inisialisasi sekali saja
-    if (metaRows.length === 0) {
+    // Jika database benar-benar masih kosong (0 baris __SYSTEM_SYNC_), inisialisasi sekali saja
+    if (metaRows.length === 0 && !isUnauth && !isCleanerOnly) {
       const seedKey = `cinema_xxi_db_seeded_${StorageService.getConfig().supabaseUrl}`;
       if (localStorage.getItem(seedKey) !== 'true') {
         localStorage.setItem(seedKey, 'true');
@@ -5375,53 +5442,72 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       }
     }
 
-    // Pada pembukaan pertama browser baru / localStorage kosong: hanya tarik modul yang belum tercatat di timestamp lokal atau datanya masih kosong
     const isInitialPullNow = !hasCompletedInitialPull || forceFull;
     if (isInitialPullNow) {
       const serverIds = new Set(metaRows.map((r: any) => String(r?.id || '')));
-      const isSalesEmpty = StorageService.getUserSalesOverrides().length === 0;
-      const isInspEmpty = StorageService.getInspections().length === 0;
-      const isOccManifestEmpty = !localStorage.getItem('cinema_xxi_occupancy_manifest');
-      [
-        '__SYSTEM_SYNC_DAILY_SALES__',
-        '__SYSTEM_SYNC_OUTLETS__',
-        '__SYSTEM_SYNC_SDM_PERFORMANCE__',
-        '__SYSTEM_SYNC_SDM_PRODUCTS__',
-        '__SYSTEM_SYNC_BAKING_SALES__',
-        '__SYSTEM_SYNC_EMPLOYEES__',
-        '__SYSTEM_SYNC_DAILY_QUOTES__',
-        '__SYSTEM_SYNC_MAINTENANCE__',
-        '__SYSTEM_SYNC_LOST_FOUND__',
-        '__SYSTEM_SYNC_BOPO__',
-        '__SYSTEM_SYNC_ADMINISTRATION__',
-        '__SYSTEM_SYNC_USERS__',
-        '__SYSTEM_SYNC_FILM_GENRES__',
-        '__SYSTEM_SYNC_TOILET_ASSETS__',
-        '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
-        '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
-      ].forEach((syncId) => {
-        if (!serverIds.has(syncId)) return;
-        const missingTs = !lastSeenSyncTimestamps[syncId];
-        const missingCriticalLocal = syncId === '__SYSTEM_SYNC_DAILY_SALES__' && isSalesEmpty;
-        if (forceFull || missingTs || missingCriticalLocal) {
-          changedIds.add(syncId);
+      if (isUnauth) {
+        ['__SYSTEM_SYNC_USERS__', '__SYSTEM_SYNC_OUTLETS__', '__SYSTEM_SYNC_AREAS__'].forEach((syncId) => {
+          if (serverIds.has(syncId) && !lastSeenSyncTimestamps[syncId]) {
+            changedIds.add(syncId);
+          }
+        });
+      } else if (isCleanerOnly) {
+        [
+          '__SYSTEM_SYNC_USERS__',
+          '__SYSTEM_SYNC_OUTLETS__',
+          '__SYSTEM_SYNC_AREAS__',
+          '__SYSTEM_SYNC_TOILET_ASSETS__',
+          '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+          ...(cleanerInspRowId ? [cleanerInspRowId] : []),
+        ].forEach((syncId) => {
+          if (serverIds.has(syncId) && !lastSeenSyncTimestamps[syncId]) {
+            changedIds.add(syncId);
+          }
+        });
+      } else {
+        const isSalesEmpty = StorageService.getUserSalesOverrides().length === 0;
+        const isInspEmpty = StorageService.getInspections().length === 0;
+        const isOccManifestEmpty = !localStorage.getItem('cinema_xxi_occupancy_manifest');
+        [
+          '__SYSTEM_SYNC_DAILY_SALES__',
+          '__SYSTEM_SYNC_OUTLETS__',
+          '__SYSTEM_SYNC_SDM_PERFORMANCE__',
+          '__SYSTEM_SYNC_SDM_PRODUCTS__',
+          '__SYSTEM_SYNC_BAKING_SALES__',
+          '__SYSTEM_SYNC_EMPLOYEES__',
+          '__SYSTEM_SYNC_DAILY_QUOTES__',
+          '__SYSTEM_SYNC_MAINTENANCE__',
+          '__SYSTEM_SYNC_LOST_FOUND__',
+          '__SYSTEM_SYNC_BOPO__',
+          '__SYSTEM_SYNC_ADMINISTRATION__',
+          '__SYSTEM_SYNC_USERS__',
+          '__SYSTEM_SYNC_FILM_GENRES__',
+          '__SYSTEM_SYNC_TOILET_ASSETS__',
+          '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+          '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+        ].forEach((syncId) => {
+          if (!serverIds.has(syncId)) return;
+          const missingTs = !lastSeenSyncTimestamps[syncId];
+          const missingCriticalLocal = syncId === '__SYSTEM_SYNC_DAILY_SALES__' && isSalesEmpty;
+          if (forceFull || missingTs || missingCriticalLocal) {
+            changedIds.add(syncId);
+          }
+        });
+        if (
+          (serverIds.has('__SYSTEM_SYNC_INSPECTIONS__') ||
+            serverIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) &&
+          (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_INSPECTIONS__'] || isInspEmpty)
+        ) {
+          changedIds.add('__SYSTEM_SYNC_INSPECTIONS__');
         }
-      });
-      if (
-        (serverIds.has('__SYSTEM_SYNC_INSPECTIONS__') ||
-          serverIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) &&
-        (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_INSPECTIONS__'] || isInspEmpty)
-      ) {
-        changedIds.add('__SYSTEM_SYNC_INSPECTIONS__');
-      }
-      if (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_OCCUPANCY__'] || isOccManifestEmpty) {
-        changedIds.add('__SYSTEM_SYNC_OCCUPANCY__');
+        if (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_OCCUPANCY__'] || isOccManifestEmpty) {
+          changedIds.add('__SYSTEM_SYNC_OCCUPANCY__');
+        }
       }
     }
 
     if (changedIds.size === 0) {
       hasCompletedInitialPull = true;
-      // 100% Sinkron -> 0 KB JSONB diunduh (Hemat 99.9% Egress & Log Ingestion bahkan saat Refresh F5!)
       return;
     }
 
@@ -5448,74 +5534,77 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
       tasks.push(mergeRemoteAdditionalModulesToLocal(changedAdditional));
     }
 
-    const hasSalesMasterChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES__');
-    const hasSalesDeltaChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-    if (hasSalesMasterChange || hasSalesDeltaChange) {
-      const salesMasterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
-      const salesDeltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-      const masterUpdatedAt = salesMasterRow?.updated_at ? String(salesMasterRow.updated_at) : undefined;
-      const deltaUpdatedAt = salesDeltaRow?.updated_at ? String(salesDeltaRow.updated_at) : undefined;
+    if (isCleanerOnly && cleanerInspRowId && changedIds.has(cleanerInspRowId) && cleanerOutletId) {
+      tasks.push(mergeRemoteInspectionsForDateToLocal(todayStr, true, cleanerOutletId));
+    }
 
-      if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, forceFull)) {
-        tasks.push(
-          mergeRemoteSalesToLocal(true).then((didUpdate) => {
-            if (
-              deltaUpdatedAt &&
-              lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
-              masterUpdatedAt
-            ) {
-              recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
-            }
-            return didUpdate;
-          })
-        );
-      } else if (hasSalesMasterChange) {
-        tasks.push(mergeRemoteSalesToLocal(false));
-      } else if (hasSalesDeltaChange) {
-        tasks.push(mergeRemoteSalesToLocal(true));
-      }
-    }
-    if (changedIds.has('__SYSTEM_SYNC_BAKING_SALES__')) {
-      tasks.push(mergeRemoteBakingSalesToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_OCCUPANCY__')) {
-      tasks.push(mergeRemoteOccupancyToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS__')) {
-      const canUseLightweightInspSync =
-        !isInitialPullNow && StorageService.getInspections().length > 0;
-      if (canUseLightweightInspSync) {
-        const todayLocal = new Date();
-        const todayStr = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
-        const masterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_INSPECTIONS__');
-        if (masterRow?.updated_at) {
-          recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', String(masterRow.updated_at), false);
+    if (!isUnauth && !isCleanerOnly) {
+      const hasSalesMasterChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES__');
+      const hasSalesDeltaChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES_DELTA__');
+      if (hasSalesMasterChange || hasSalesDeltaChange) {
+        const salesMasterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
+        const salesDeltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
+        const masterUpdatedAt = salesMasterRow?.updated_at ? String(salesMasterRow.updated_at) : undefined;
+        const deltaUpdatedAt = salesDeltaRow?.updated_at ? String(salesDeltaRow.updated_at) : undefined;
+
+        if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, forceFull)) {
+          tasks.push(
+            mergeRemoteSalesToLocal(true).then((didUpdate) => {
+              if (
+                deltaUpdatedAt &&
+                lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
+                masterUpdatedAt
+              ) {
+                recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
+              }
+              return didUpdate;
+            })
+          );
+        } else if (hasSalesMasterChange) {
+          tasks.push(mergeRemoteSalesToLocal(false));
+        } else if (hasSalesDeltaChange) {
+          tasks.push(mergeRemoteSalesToLocal(true));
         }
-        tasks.push(mergeRemoteInspectionsToLocal(true));
-        tasks.push(mergeRemoteInspectionsForDateToLocal(todayStr));
-      } else {
-        tasks.push(mergeRemoteInspectionsToLocal(false));
       }
-    } else if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
-      tasks.push(mergeRemoteInspectionsToLocal(true));
-    }
-    if (
-      changedIds.has('__SYSTEM_SYNC_EMPLOYEES__') ||
-      changedIds.has('__SYSTEM_SYNC_DELETED_EMPLOYEES__')
-    ) {
-      tasks.push(mergeRemoteEmployeesToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_EMPLOYEE_KPIS__')) {
-      tasks.push(mergeRemoteEmployeeKpisToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_SDM_PERFORMANCE__')) {
-      tasks.push(mergeRemoteCashierPerformanceToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_SDM_PRODUCTS__')) {
-      tasks.push(mergeRemoteCashierProductsToLocal());
-    }
-    if (changedIds.has('__SYSTEM_SYNC_DAILY_SECTION__')) {
-      tasks.push(mergeRemoteDailySectionSalesToLocal());
+      if (changedIds.has('__SYSTEM_SYNC_BAKING_SALES__')) {
+        tasks.push(mergeRemoteBakingSalesToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_OCCUPANCY__')) {
+        tasks.push(mergeRemoteOccupancyToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS__')) {
+        const canUseLightweightInspSync =
+          !isInitialPullNow && StorageService.getInspections().length > 0;
+        if (canUseLightweightInspSync) {
+          const masterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_INSPECTIONS__');
+          if (masterRow?.updated_at) {
+            recordSyncTimestamp('__SYSTEM_SYNC_INSPECTIONS__', String(masterRow.updated_at), false);
+          }
+          tasks.push(mergeRemoteInspectionsToLocal(true));
+        } else {
+          tasks.push(mergeRemoteInspectionsToLocal(false));
+        }
+      } else if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
+        tasks.push(mergeRemoteInspectionsToLocal(true));
+      }
+      if (
+        changedIds.has('__SYSTEM_SYNC_EMPLOYEES__') ||
+        changedIds.has('__SYSTEM_SYNC_DELETED_EMPLOYEES__')
+      ) {
+        tasks.push(mergeRemoteEmployeesToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_EMPLOYEE_KPIS__')) {
+        tasks.push(mergeRemoteEmployeeKpisToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_SDM_PERFORMANCE__')) {
+        tasks.push(mergeRemoteCashierPerformanceToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_SDM_PRODUCTS__')) {
+        tasks.push(mergeRemoteCashierProductsToLocal());
+      }
+      if (changedIds.has('__SYSTEM_SYNC_DAILY_SECTION__')) {
+        tasks.push(mergeRemoteDailySectionSalesToLocal());
+      }
     }
 
     if (tasks.length > 0) {
@@ -5525,7 +5614,6 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
 
     hasCompletedInitialPull = true;
 
-    // Simpan timestamp modul selain sales/inspections (yang sudah dicatat langsung saat data valid diterima)
     for (const row of metaRows) {
       const id = String(row.id || '');
       const updatedAt = String(row.updated_at || '');
@@ -6222,6 +6310,7 @@ export interface RealtimeSyncOptions {
   outletId?: string;
   isOutletScoped?: boolean;
   isAuthenticated?: boolean;
+  userRole?: string;
 }
 
 /**
@@ -6236,13 +6325,29 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   const normOutletId = options?.outletId ? resolveMigratedOutletId(options.outletId) : '';
   const isOutletScoped = Boolean(options?.isOutletScoped && normOutletId);
   const isAuthenticated = options?.isAuthenticated !== false;
+  const userRole = String(options?.userRole || '').toLowerCase();
+
+  const wasAuthenticated = activeSyncProfile.isAuthenticated;
+  activeSyncProfile.isAuthenticated = isAuthenticated;
+  activeSyncProfile.userRole = userRole;
+  activeSyncProfile.outletId = normOutletId;
+  if (isAuthenticated && !wasAuthenticated) {
+    hasCompletedInitialPull = false;
+    lastDeltaPullMs = 0;
+  }
 
   const isPreviewMode = isPreviewBridgeHost();
-  // Hemat kuota Cloudflare Workers (100k/hari):
-  // - Belum login: jangan jalankan polling interval berulang
-  // - Cleaner/Manager: polling tiap 5 menit (300 detik)
-  // - Admin/QC/Supervisor: polling tiap 3 menit (180 detik)
-  const pollIntervalMs = isOutletScoped ? 300000 : 180000;
+  // Hemat kuota Cloudflare Workers (target aman < 45k req/hari untuk 700 user):
+  // - Belum login: tidak ada polling interval
+  // - Cleaner (~600 user): polling tiap 15 menit (900 detik)
+  // - Manager: polling tiap 10 menit (600 detik)
+  // - Admin/QC/Supervisor: polling tiap 5 menit (300 detik)
+  const pollIntervalMs =
+    userRole === 'cleaner'
+      ? 900000
+      : isOutletScoped
+      ? 600000
+      : 300000;
   let initialSyncTimer: ReturnType<typeof setTimeout> | null = null;
   let cancelled = false;
 
@@ -6335,10 +6440,10 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
     StorageService.broadcastChange('movies');
   };
 
-  // 2. Internal Server Sync Engine Real-Time Stream (Hanya pada Express/Node; skip di Workers/Pages/Custom Domain agar tidak membuang kuota request harian)
+  // 2. Internal Server Sync Engine Real-Time Stream (aktif di Cloud Run, Render, Railway, VPS, AI Studio; skip di workers.dev / pages.dev)
   let eventSource: EventSource | null = null;
-  const hostName = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
-  const isEdgeStaticHost = !isExpressBridgeHost(hostName);
+  const hostName = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
+  const isEdgeStaticHost = hostName.endsWith('.workers.dev') || hostName.endsWith('.pages.dev');
   if (!isEdgeStaticHost) {
     try {
       eventSource = new EventSource('/api/sync/stream');

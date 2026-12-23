@@ -776,7 +776,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       const flushRes = await m.flushPendingInspectionSyncs();
       const pushed = await m.pushLocalInspectionsForOutletDate(targetOutlet, selectedDate);
       await Promise.all([
-        m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+        m.mergeRemoteInspectionsForDateToLocal(
+          selectedDate,
+          true,
+          isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined
+        ),
         m.mergeRemoteInspectionsToLocal(true),
         m.pullToiletAssetsNow(),
         m.pullToiletDamageHistoryNow(),
@@ -826,7 +830,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           }
           if (!m.isWorkerRateLimited()) {
             const [dateChanged] = await Promise.all([
-              m.mergeRemoteInspectionsForDateToLocal(selectedDate),
+              m.mergeRemoteInspectionsForDateToLocal(selectedDate, false, outletToHeal),
               m.pullAllRemoteToLocal(false),
             ]);
             if (dateChanged) reloadInspections();

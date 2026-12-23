@@ -297,6 +297,7 @@ export default function App() {
           outletId: currentUser?.outletId,
           isOutletScoped,
           isAuthenticated: Boolean(currentUser),
+          userRole: currentUser?.role,
         });
       })
       .catch(() => {});

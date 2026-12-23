@@ -314,8 +314,9 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
         }),
         signal: AbortSignal.timeout(6000),
       });
-      if (resp.status === 429) {
-        workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+      const ct = resp.headers.get('content-type') || '';
+      if (resp.status === 429 || !ct.includes('application/json')) {
+        workerEndpointBackoffUntil.set(endpoint, Date.now() + 30 * 60 * 1000);
         continue;
       }
       if (resp.status >= 500) {
@@ -393,8 +394,15 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
           }),
         ]);
 
-        if (salesResp.status === 429 || occResp.status === 429) {
-          workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+        const salesCt = salesResp.headers.get('content-type') || '';
+        const occCt = occResp.headers.get('content-type') || '';
+        if (
+          salesResp.status === 429 ||
+          occResp.status === 429 ||
+          !salesCt.includes('application/json') ||
+          !occCt.includes('application/json')
+        ) {
+          workerEndpointBackoffUntil.set(endpoint, Date.now() + 30 * 60 * 1000);
         } else if (salesResp.status >= 500 || occResp.status >= 500) {
           workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
         }
@@ -541,13 +549,12 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
         }),
         signal: AbortSignal.timeout(5500),
       });
-      if (resp.status === 429) {
-        workerEndpointBackoffUntil.set(endpoint, Date.now() + 5 * 60 * 1000);
+      const ct = resp.headers.get('content-type') || '';
+      if (resp.status === 429 || !ct.includes('application/json')) {
+        workerEndpointBackoffUntil.set(endpoint, Date.now() + 30 * 60 * 1000);
         continue;
       }
       if (!resp.ok) continue;
-      const ct = resp.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) continue;
       const json: any = await resp.json();
       const rows = Array.isArray(json?.data) ? json.data : [];
       if (rows.length > 0) workerHits += 1;
@@ -602,11 +609,7 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
 const hasInitialDiskStore =
   Object.keys(syncStore.cinema_sales).length > 0 ||
   Object.keys(syncStore.cinema_occupancy).length > 0;
-if (hasInitialDiskStore) {
-  setTimeout(() => {
-    hydrateStoreFromLiveWorkers(false).catch(() => {});
-  }, 20000);
-} else {
+if (!hasInitialDiskStore) {
   hydrateStoreFromLiveWorkers(true).catch(() => {});
 }
 
