@@ -71,6 +71,12 @@ if (typeof window !== 'undefined') {
       if (type === 'inspection' || type === 'all-reset') {
         cachedInspectionsList = null;
       }
+      if (type === 'outlets' || type === 'all-reset' || type === 'vault-restored') {
+        inMemoryOutletsCache = null;
+      }
+      if (type === 'areas' || type === 'all-reset' || type === 'vault-restored') {
+        inMemoryAreasCache = null;
+      }
       window.dispatchEvent(
         new CustomEvent('cinema-xxi-storage-update', { detail: { type, key: type, crossTab: true } })
       );
@@ -85,6 +91,12 @@ if (typeof window !== 'undefined') {
       e.key === 'cinema_xxi_user_inspections_overrides'
     ) {
       cachedInspectionsList = null;
+    }
+    if (!e.key || e.key === KEYS.OUTLETS) {
+      inMemoryOutletsCache = null;
+    }
+    if (!e.key || e.key === KEYS.AREAS) {
+      inMemoryAreasCache = null;
     }
   });
 }
@@ -135,6 +147,9 @@ function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAsset
 
 let inMemoryCurrentUser: User | null = null;
 let inMemoryUsersList: User[] | null = null;
+let inMemoryAreasCache: Area[] | null = null;
+let inMemoryOutletsCache: Outlet[] | null = null;
+const initialOutletsByIdMap = new Map<string, Outlet>(INITIAL_OUTLETS.map((io) => [io.id, io]));
 const inMemoryStorageFallback = new Map<string, string>();
 
 function reclaimRedundantLocalStorageSpace(): void {
@@ -184,6 +199,8 @@ export function safeGetLocalStorageItem(key: string): string | null {
 }
 
 export function safeRemoveLocalStorageItem(key: string): void {
+  if (key === KEYS.OUTLETS) inMemoryOutletsCache = null;
+  if (key === KEYS.AREAS) inMemoryAreasCache = null;
   inMemoryStorageFallback.delete(key);
   try {
     localStorage.removeItem(key);
@@ -193,6 +210,8 @@ export function safeRemoveLocalStorageItem(key: string): void {
 }
 
 export function safeSetLocalStorageItem(key: string, value: string): boolean {
+  if (key === KEYS.OUTLETS) inMemoryOutletsCache = null;
+  if (key === KEYS.AREAS) inMemoryAreasCache = null;
   try {
     localStorage.setItem(key, value);
     inMemoryStorageFallback.delete(key);
@@ -680,11 +699,13 @@ export const StorageService = {
 
   // Areas
   getAreas(): Area[] {
+    if (inMemoryAreasCache) return inMemoryAreasCache;
     const syncedV2 = safeGetLocalStorageItem('cinema_xxi_areas_synced_v2_db');
     const raw = safeGetLocalStorageItem(KEYS.AREAS);
     if (!raw || !syncedV2) {
       safeSetLocalStorageItem(KEYS.AREAS, JSON.stringify(INITIAL_AREAS));
       safeSetLocalStorageItem('cinema_xxi_areas_synced_v2_db', 'true');
+      inMemoryAreasCache = INITIAL_AREAS;
       return INITIAL_AREAS;
     }
     try {
@@ -706,6 +727,7 @@ export const StorageService = {
           updated.push(ia);
         }
       });
+      inMemoryAreasCache = updated;
       return updated;
     } catch {
       return INITIAL_AREAS;
@@ -713,7 +735,7 @@ export const StorageService = {
   },
 
   saveArea(area: Area): Area[] {
-    const list = this.getAreas();
+    const list = [...this.getAreas()];
     const updatedArea = {
       ...area,
       ...({ updatedAt: new Date().toISOString() } as any),
@@ -725,6 +747,7 @@ export const StorageService = {
       list.push(updatedArea);
     }
     safeSetLocalStorageItem(KEYS.AREAS, JSON.stringify(list));
+    inMemoryAreasCache = list;
     safeSetLocalStorageItem('cinema_xxi_areas_synced_v2_db', 'true');
     this.broadcastChange('areas');
 
@@ -741,6 +764,7 @@ export const StorageService = {
 
   // Outlets
   getOutlets(): Outlet[] {
+    if (inMemoryOutletsCache) return inMemoryOutletsCache;
     const syncedOutletsV2 = safeGetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db');
     const classMigratedV3 = safeGetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated') === 'true';
     const raw = safeGetLocalStorageItem(KEYS.OUTLETS);
@@ -749,6 +773,7 @@ export const StorageService = {
       safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(seeded));
       safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
       safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+      inMemoryOutletsCache = seeded;
       return seeded;
     }
     try {
@@ -758,9 +783,11 @@ export const StorageService = {
       }
       let didMigrateClass = false;
       let didBackfillAddress = false;
+      const seenOutletIds = new Set<string>();
       // Synchronize studios, targetHead, umr, address, and class v3 from INITIAL_OUTLETS while preserving user edits
       const updatedList = stored.map((so) => {
-        const init = INITIAL_OUTLETS.find((io) => io.id === so.id);
+        seenOutletIds.add(so.id);
+        const init = initialOutletsByIdMap.get(so.id);
         if (init) {
           const shouldResetClass = !classMigratedV3 || !so.classMigratedV3;
           if (shouldResetClass) {
@@ -787,7 +814,8 @@ export const StorageService = {
       });
       // Also ensure all standard outlets are included
       INITIAL_OUTLETS.forEach((io) => {
-        if (!updatedList.some((o) => o.id === io.id)) {
+        if (!seenOutletIds.has(io.id)) {
+          seenOutletIds.add(io.id);
           updatedList.push({ ...io, classMigratedV3: true });
           didMigrateClass = true;
         }
@@ -810,6 +838,7 @@ export const StorageService = {
             .catch(() => {});
         }
       }
+      inMemoryOutletsCache = finalOutlets;
       return finalOutlets;
     } catch {
       const cleanInit = INITIAL_OUTLETS.filter(
@@ -819,6 +848,7 @@ export const StorageService = {
       safeSetLocalStorageItem(KEYS.OUTLETS, JSON.stringify(cleanInit));
       safeSetLocalStorageItem('cinema_xxi_outlets_target_synced_v2_db', 'true');
       safeSetLocalStorageItem('cinema_xxi_outlets_class_v3_migrated', 'true');
+      inMemoryOutletsCache = cleanInit;
       return cleanInit;
     }
   },
@@ -1167,6 +1197,10 @@ export const StorageService = {
         cachedInspectionsList = null;
       }
     }
+    if (type === 'all-reset' || type === 'vault-restored') {
+      inMemoryOutletsCache = null;
+      inMemoryAreasCache = null;
+    }
 
     if (type !== 'auth' && type !== 'vault-restored' && type !== 'all-reset') {
       scheduleLocalVaultBackup();
@@ -1195,6 +1229,8 @@ export const StorageService = {
   // Reset all to fresh initial state
   resetAllData() {
     cachedInspectionsList = null;
+    inMemoryOutletsCache = null;
+    inMemoryAreasCache = null;
     sessionSavedInspectionsMap.clear();
     localStorage.removeItem(KEYS.INSPECTION);
     localStorage.removeItem(RECENT_INSPECTIONS_KEY);
@@ -2791,26 +2827,73 @@ export const StorageService = {
     return this.saveToiletDamageHistoryList(list);
   },
 
-  getInspectionHiddenOutletsState(): { ids: string[]; updatedAt: string } {
+  getInspectionHiddenOutletsState(): {
+    ids: string[];
+    updatedAt: string;
+    deletedAt: Record<string, string>;
+    restoredAt: Record<string, string>;
+  } {
     try {
       const raw = safeGetLocalStorageItem('cinema_xxi_inspection_hidden_outlets');
-      if (!raw) return { ids: [], updatedAt: '' };
+      if (!raw) return { ids: [], updatedAt: '', deletedAt: {}, restoredAt: {} };
       const parsed = JSON.parse(raw);
+      const normMap = (obj: any): Record<string, string> => {
+        const out: Record<string, string> = {};
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          for (const [k, v] of Object.entries(obj)) {
+            const normK = resolveMigratedOutletId(String(k || '').trim());
+            const ts = String(v || '').trim();
+            if (normK && ts && (!out[normK] || ts > out[normK])) {
+              out[normK] = ts;
+            }
+          }
+        }
+        return out;
+      };
+
       if (Array.isArray(parsed)) {
         const clean = Array.from(
-          new Set(parsed.map((v) => String(v || '').trim()).filter(Boolean))
+          new Set(
+            parsed.map((v) => resolveMigratedOutletId(String(v || '').trim())).filter(Boolean)
+          )
         );
-        return { ids: clean, updatedAt: '' };
+        const deletedAt: Record<string, string> = {};
+        clean.forEach((id) => {
+          deletedAt[id] = '2026-01-01T00:00:00.000Z';
+        });
+        return { ids: clean, updatedAt: clean.length > 0 ? '2026-01-01T00:00:00.000Z' : '', deletedAt, restoredAt: {} };
       }
-      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.ids)) {
-        const clean: string[] = Array.from(
-          new Set<string>(parsed.ids.map((v: any) => String(v || '').trim()).filter(Boolean))
+
+      if (parsed && typeof parsed === 'object') {
+        const updatedAt = String(parsed.updatedAt || '');
+        const deletedAt = normMap(parsed.deletedAt);
+        const restoredAt = normMap(parsed.restoredAt);
+        const rawIds: string[] = Array.isArray(parsed.ids)
+          ? Array.from(
+              new Set<string>(
+                parsed.ids
+                  .map((v: any) => resolveMigratedOutletId(String(v || '').trim()))
+                  .filter(Boolean)
+              )
+            )
+          : [];
+        const fallbackDelTs = updatedAt || '2026-01-01T00:00:00.000Z';
+        rawIds.forEach((id) => {
+          if (!deletedAt[id] && (!restoredAt[id] || fallbackDelTs > restoredAt[id])) {
+            deletedAt[id] = fallbackDelTs;
+          }
+        });
+        const activeHiddenIds = Array.from(
+          new Set([
+            ...rawIds.filter((id) => (deletedAt[id] || fallbackDelTs) > (restoredAt[id] || '')),
+            ...Object.keys(deletedAt).filter((id) => (deletedAt[id] || '') > (restoredAt[id] || '')),
+          ])
         );
-        return { ids: clean, updatedAt: String(parsed.updatedAt || '') };
+        return { ids: activeHiddenIds, updatedAt, deletedAt, restoredAt };
       }
-      return { ids: [], updatedAt: '' };
+      return { ids: [], updatedAt: '', deletedAt: {}, restoredAt: {} };
     } catch {
-      return { ids: [], updatedAt: '' };
+      return { ids: [], updatedAt: '', deletedAt: {}, restoredAt: {} };
     }
   },
 
@@ -2823,19 +2906,149 @@ export const StorageService = {
     skipSync = false,
     updatedAtOverride?: string
   ): string[] {
-    const clean = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
+    const prevState = this.getInspectionHiddenOutletsState();
+    const clean = Array.from(
+      new Set(ids.map((v) => resolveMigratedOutletId(String(v || '').trim())).filter(Boolean))
+    );
     const nextUpdatedAt = updatedAtOverride || new Date().toISOString();
+    const deletedAt: Record<string, string> = { ...prevState.deletedAt };
+    const restoredAt: Record<string, string> = { ...prevState.restoredAt };
+    const nextSet = new Set(clean);
+    const prevSet = new Set(prevState.ids);
+
+    clean.forEach((id) => {
+      if (!prevSet.has(id) || !deletedAt[id] || (restoredAt[id] || '') >= (deletedAt[id] || '')) {
+        deletedAt[id] = nextUpdatedAt;
+      }
+    });
+
+    prevState.ids.forEach((id) => {
+      if (!nextSet.has(id)) {
+        restoredAt[id] = nextUpdatedAt;
+      }
+    });
+
     safeSetLocalStorageItem(
       'cinema_xxi_inspection_hidden_outlets',
-      JSON.stringify({ ids: clean, updatedAt: nextUpdatedAt })
+      JSON.stringify({
+        ids: clean,
+        updatedAt: nextUpdatedAt,
+        deletedAt,
+        restoredAt,
+      })
     );
     this.broadcastChange('inspection-hidden-outlets');
     if (!skipSync) {
       import('./supabase')
-        .then((m) => m.syncAdditionalModulesToSupabase(['inspection_hidden_outlets']))
+        .then((m) => {
+          if (typeof (m as any).syncInspectionHiddenOutletsNow === 'function') {
+            return (m as any).syncInspectionHiddenOutletsNow();
+          }
+          return m.syncAdditionalModulesToSupabase(['inspection_hidden_outlets']);
+        })
         .catch(() => {});
     }
     return clean;
+  },
+
+  mergeRemoteInspectionHiddenOutlets(
+    payload: any,
+    remoteUpdatedAtOverride?: string
+  ): { changed: boolean; ids: string[] } {
+    if (!payload || typeof payload !== 'object') {
+      return { changed: false, ids: this.getInspectionHiddenOutletIds() };
+    }
+    const localState = this.getInspectionHiddenOutletsState();
+    const remoteUpdatedAt = String(payload.updatedAt || remoteUpdatedAtOverride || '');
+    const remoteRawIds: string[] = Array.isArray(payload.ids)
+      ? Array.from(
+          new Set<string>(
+            payload.ids
+              .map((v: any) => resolveMigratedOutletId(String(v || '').trim()))
+              .filter(Boolean)
+          )
+        )
+      : [];
+
+    const hasExplicitMaps =
+      (payload.deletedAt && typeof payload.deletedAt === 'object') ||
+      (payload.restoredAt && typeof payload.restoredAt === 'object');
+
+    // Ignore uninitialized empty legacy payloads so they never overwrite local deletions
+    if (!hasExplicitMaps && remoteRawIds.length === 0) {
+      return { changed: false, ids: localState.ids };
+    }
+
+    const deletedAt: Record<string, string> = { ...localState.deletedAt };
+    const restoredAt: Record<string, string> = { ...localState.restoredAt };
+
+    if (payload.deletedAt && typeof payload.deletedAt === 'object') {
+      for (const [k, v] of Object.entries(payload.deletedAt)) {
+        const normK = resolveMigratedOutletId(String(k || '').trim());
+        const ts = String(v || '').trim();
+        if (normK && ts && (!deletedAt[normK] || ts > deletedAt[normK])) {
+          deletedAt[normK] = ts;
+        }
+      }
+    }
+    if (payload.restoredAt && typeof payload.restoredAt === 'object') {
+      for (const [k, v] of Object.entries(payload.restoredAt)) {
+        const normK = resolveMigratedOutletId(String(k || '').trim());
+        const ts = String(v || '').trim();
+        if (normK && ts && (!restoredAt[normK] || ts > restoredAt[normK])) {
+          restoredAt[normK] = ts;
+        }
+      }
+    }
+
+    const fallbackDelTs = remoteUpdatedAt || '2026-01-01T00:00:00.000Z';
+    remoteRawIds.forEach((id) => {
+      const hasRemoteDel = payload.deletedAt && typeof payload.deletedAt === 'object' && payload.deletedAt[id];
+      if (!hasRemoteDel && (!deletedAt[id] || fallbackDelTs > deletedAt[id])) {
+        deletedAt[id] = fallbackDelTs;
+      }
+    });
+
+    const allCandidateIds = new Set<string>([
+      ...localState.ids,
+      ...remoteRawIds,
+      ...Object.keys(deletedAt),
+    ]);
+    const nextIds = Array.from(allCandidateIds).filter(
+      (id) => (deletedAt[id] || '') > (restoredAt[id] || '')
+    );
+
+    const bestUpdatedAt =
+      remoteUpdatedAt && (!localState.updatedAt || remoteUpdatedAt > localState.updatedAt)
+        ? remoteUpdatedAt
+        : localState.updatedAt || remoteUpdatedAt;
+
+    const prevJson = JSON.stringify({
+      ids: [...localState.ids].sort(),
+      deletedAt: localState.deletedAt,
+      restoredAt: localState.restoredAt,
+    });
+    const nextJson = JSON.stringify({
+      ids: [...nextIds].sort(),
+      deletedAt,
+      restoredAt,
+    });
+
+    if (prevJson !== nextJson || bestUpdatedAt !== localState.updatedAt) {
+      safeSetLocalStorageItem(
+        'cinema_xxi_inspection_hidden_outlets',
+        JSON.stringify({
+          ids: nextIds,
+          updatedAt: bestUpdatedAt,
+          deletedAt,
+          restoredAt,
+        })
+      );
+      this.broadcastChange('inspection-hidden-outlets');
+      return { changed: true, ids: nextIds };
+    }
+
+    return { changed: false, ids: localState.ids };
   },
 };
 

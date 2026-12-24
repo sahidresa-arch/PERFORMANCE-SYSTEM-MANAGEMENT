@@ -161,6 +161,67 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     ? incomingRow.updated_at
     : existingRow.updated_at;
 
+  if (rowId === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__') {
+    const exPayload = existingRow.shows[0] || {};
+    const incPayload = incomingRow.shows[0] || {};
+    const deletedAt: Record<string, string> = {};
+    const restoredAt: Record<string, string> = {};
+
+    const absorbMaps = (p: any, fallbackTs: string) => {
+      if (!p || typeof p !== 'object') return;
+      if (p.deletedAt && typeof p.deletedAt === 'object') {
+        for (const [k, v] of Object.entries(p.deletedAt)) {
+          const id = String(k || '').trim();
+          const ts = String(v || '').trim();
+          if (id && ts && (!deletedAt[id] || isNewerOrEqualIso(ts, deletedAt[id]))) {
+            deletedAt[id] = ts;
+          }
+        }
+      }
+      if (p.restoredAt && typeof p.restoredAt === 'object') {
+        for (const [k, v] of Object.entries(p.restoredAt)) {
+          const id = String(k || '').trim();
+          const ts = String(v || '').trim();
+          if (id && ts && (!restoredAt[id] || isNewerOrEqualIso(ts, restoredAt[id]))) {
+            restoredAt[id] = ts;
+          }
+        }
+      }
+      if (Array.isArray(p.ids)) {
+        for (const rawId of p.ids) {
+          const id = String(rawId || '').trim();
+          const hasExplicitDel = p.deletedAt && typeof p.deletedAt === 'object' && p.deletedAt[id];
+          if (id && !hasExplicitDel && (!deletedAt[id] || isNewerOrEqualIso(fallbackTs, deletedAt[id]))) {
+            deletedAt[id] = fallbackTs;
+          }
+        }
+      }
+    };
+
+    absorbMaps(exPayload, String(exPayload.updatedAt || existingRow.updated_at || '2026-01-01T00:00:00.000Z'));
+    absorbMaps(incPayload, String(incPayload.updatedAt || incomingRow.updated_at || '2026-01-01T00:00:00.000Z'));
+
+    const activeIds = Object.keys(deletedAt).filter((id) => {
+      const dTs = deletedAt[id] || '';
+      const rTs = restoredAt[id] || '';
+      return Boolean(dTs) && (!rTs || dTs > rTs);
+    });
+
+    return {
+      ...existingRow,
+      ...incomingRow,
+      updated_at: bestUpdatedAt,
+      shows: [
+        {
+          ids: activeIds,
+          deletedAt,
+          restoredAt,
+          updatedAt: bestUpdatedAt,
+        },
+      ],
+    };
+  }
+
   const isPerDateInspRow =
     rowId.startsWith('__INSP_DATE_') || rowId.startsWith('__INSP_CLOUD_BACKUP_');
   const isInspectionRow =
@@ -682,7 +743,8 @@ async function startServer() {
           Array.isArray(row.shows) &&
           (rowIdStr.startsWith('__INSP_DATE_') ||
             rowIdStr === '__SYSTEM_SYNC_INSPECTIONS_DELTA__' ||
-            rowIdStr === '__SYSTEM_SYNC_TOILET_ASSETS__');
+            rowIdStr === '__SYSTEM_SYNC_TOILET_ASSETS__' ||
+            rowIdStr === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__');
         broadcastSseEvent({
           type: 'ROW_UPDATED',
           table,

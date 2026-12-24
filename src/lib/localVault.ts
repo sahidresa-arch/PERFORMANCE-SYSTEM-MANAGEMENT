@@ -19,6 +19,7 @@ export const VAULT_BACKUP_KEYS = [
   'cinema_xxi_toilet_damage_history',
   'cinema_xxi_outlets',
   'cinema_xxi_areas',
+  'cinema_xxi_inspection_hidden_outlets',
   'cinema_xxi_users_list',
   'cinema_xxi_maintenance_records',
   'cinema_xxi_lost_and_found',
@@ -115,8 +116,15 @@ export function scheduleLocalVaultBackup(): void {
   if (backupTimer) clearTimeout(backupTimer);
   backupTimer = setTimeout(() => {
     backupTimer = null;
-    void snapshotLocalStorageToVault();
-  }, 1500);
+    const w = window as any;
+    if (typeof w.requestIdleCallback === 'function') {
+      w.requestIdleCallback(() => {
+        void snapshotLocalStorageToVault();
+      }, { timeout: 3000 });
+    } else {
+      void snapshotLocalStorageToVault();
+    }
+  }, 2000);
 }
 
 export async function snapshotLocalStorageToVault(): Promise<void> {

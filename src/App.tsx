@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { User } from './types';
 import { StorageService } from './lib/storage';
 import { syncDocumentBranding } from './lib/branding';
@@ -12,14 +11,31 @@ import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { LoginView } from './components/auth/LoginView';
 import { SplashScreen } from './components/auth/SplashScreen';
-import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
-import { ToiletInspection } from './components/inspection/ToiletInspection';
-import { ToiletDamageHistoryView } from './components/inspection/ToiletDamageHistoryView';
-import { ToiletAssetSlideView } from './components/inspection/ToiletAssetSlideView';
-import { UserOutletManagement } from './components/admin/UserOutletManagement';
-import { LostAndFoundView } from './components/lost_found/LostAndFoundView';
-import { MaintenanceScheduleView } from './components/maintenance/MaintenanceScheduleView';
-import { SettingsModal } from './components/settings/SettingsModal';
+
+const ExecutiveDashboard = lazy(() =>
+  import('./components/dashboard/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard }))
+);
+const ToiletInspection = lazy(() =>
+  import('./components/inspection/ToiletInspection').then((m) => ({ default: m.ToiletInspection }))
+);
+const ToiletDamageHistoryView = lazy(() =>
+  import('./components/inspection/ToiletDamageHistoryView').then((m) => ({ default: m.ToiletDamageHistoryView }))
+);
+const ToiletAssetSlideView = lazy(() =>
+  import('./components/inspection/ToiletAssetSlideView').then((m) => ({ default: m.ToiletAssetSlideView }))
+);
+const UserOutletManagement = lazy(() =>
+  import('./components/admin/UserOutletManagement').then((m) => ({ default: m.UserOutletManagement }))
+);
+const LostAndFoundView = lazy(() =>
+  import('./components/lost_found/LostAndFoundView').then((m) => ({ default: m.LostAndFoundView }))
+);
+const MaintenanceScheduleView = lazy(() =>
+  import('./components/maintenance/MaintenanceScheduleView').then((m) => ({ default: m.MaintenanceScheduleView }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 
 class MenuErrorBoundary extends React.Component<
   { menuKey: string; onRecover: () => void; children: React.ReactNode },
@@ -244,8 +260,6 @@ export default function App() {
     };
   }, []);
 
-  const [, setGlobalSyncTick] = useState(0);
-
   const [realtimeConfigRev, setRealtimeConfigRev] = useState(0);
 
   // Sync listener across windows / components & Supabase Realtime
@@ -258,7 +272,6 @@ export default function App() {
       if (type === 'config') {
         setRealtimeConfigRev((r) => r + 1);
       }
-      setGlobalSyncTick((t) => t + 1);
     };
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
@@ -303,7 +316,7 @@ export default function App() {
     }
     setActiveMenu(newMenu);
     setSelectedDate(getTodayDateString());
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   // If not logged in, show Cinema XXI VIP Login Screen
@@ -361,161 +374,155 @@ export default function App() {
 
         {/* Content Area */}
         <main
-          className={`relative flex-1 w-full max-w-full min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-4 bg-[#F8F9FC] transition-[margin] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          className={`relative flex-1 w-full max-w-full min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-4 bg-[#F8F9FC] transition-[margin] duration-200 ease-out ${
             collapsed ? 'ml-[72px]' : 'ml-[260px]'
           }`}
         >
-          {/* Dramatic Cinema XXI Golden Spotlight Sweep Bar on Menu Switch */}
-          <motion.div
-            key={`sweep-${activeMenu}`}
-            initial={{ scaleX: 0, opacity: 1 }}
-            animate={{ scaleX: 1, opacity: 0 }}
-            transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
-            className="pointer-events-none fixed top-[56px] left-0 right-0 h-[3px] origin-left z-50 bg-gradient-to-r from-[#581c87] via-[#FACC15] to-[#f59e0b] shadow-[0_0_12px_rgba(250,204,21,0.8)]"
-          />
-
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeMenu}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{
-                duration: 0.25,
-                ease: [0.16, 1, 0.3, 1],
-              }}
-              className="w-full max-w-full"
+          <div className="w-full max-w-full">
+            <MenuErrorBoundary
+              menuKey={activeMenu}
+              onRecover={() => window.location.reload()}
             >
-              <MenuErrorBoundary
-                menuKey={activeMenu}
-                onRecover={() => window.location.reload()}
+              <Suspense
+                fallback={
+                  <div className="p-8 flex items-center justify-center">
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-white border border-slate-200 shadow-2xs text-xs font-bold text-slate-600">
+                      <span className="w-4 h-4 rounded-full border-2 border-purple-600 border-t-transparent animate-spin" />
+                      <span>Memuat halaman...</span>
+                    </div>
+                  </div>
+                }
               >
-              {/* Dashboard */}
-              {activeMenu === 'dashboard' && isMenuAllowedForUser(currentUser, 'dashboard') && (
-                <ExecutiveDashboard
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onNavigate={handleMenuChange}
-                  onDateChange={setSelectedDate}
-                />
-              )}
+                {/* Dashboard */}
+                {activeMenu === 'dashboard' && isMenuAllowedForUser(currentUser, 'dashboard') && (
+                  <ExecutiveDashboard
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                    onNavigate={handleMenuChange}
+                    onDateChange={setSelectedDate}
+                  />
+                )}
 
-              {/* Card Inspection Submenus */}
-              {activeMenu === 'inspection_dashboard' && isMenuAllowedForUser(currentUser, 'inspection_dashboard') && (
-                <ToiletInspection
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  initialMode="dashboard"
-                  onNavigateToForm={() => handleMenuChange('inspection_form')}
-                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
-                />
-              )}
+                {/* Card Inspection Submenus */}
+                {activeMenu === 'inspection_dashboard' && isMenuAllowedForUser(currentUser, 'inspection_dashboard') && (
+                  <ToiletInspection
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                    onDateChange={setSelectedDate}
+                    initialMode="dashboard"
+                    onNavigateToForm={() => handleMenuChange('inspection_form')}
+                    onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
+                  />
+                )}
 
-              {activeMenu === 'inspection_form' && isMenuAllowedForUser(currentUser, 'inspection_form') && (
-                <ToiletInspection
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  initialMode="form"
-                  onNavigateToForm={() => handleMenuChange('inspection_form')}
-                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
-                />
-              )}
+                {activeMenu === 'inspection_form' && isMenuAllowedForUser(currentUser, 'inspection_form') && (
+                  <ToiletInspection
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                    onDateChange={setSelectedDate}
+                    initialMode="form"
+                    onNavigateToForm={() => handleMenuChange('inspection_form')}
+                    onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
+                  />
+                )}
 
-              {activeMenu === 'inspection_assets' && isMenuAllowedForUser(currentUser, 'inspection_assets') && (
-                <ToiletInspection
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  initialMode="assets"
-                  onNavigateToForm={() => handleMenuChange('inspection_form')}
-                  onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
-                />
-              )}
+                {activeMenu === 'inspection_assets' && isMenuAllowedForUser(currentUser, 'inspection_assets') && (
+                  <ToiletInspection
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                    onDateChange={setSelectedDate}
+                    initialMode="assets"
+                    onNavigateToForm={() => handleMenuChange('inspection_form')}
+                    onNavigateToDashboard={() => handleMenuChange('inspection_dashboard')}
+                  />
+                )}
 
-              {activeMenu === 'inspection_damage_history' && isMenuAllowedForUser(currentUser, 'inspection_damage_history') && (
-                <ToiletDamageHistoryView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
-                />
-              )}
+                {activeMenu === 'inspection_damage_history' && isMenuAllowedForUser(currentUser, 'inspection_damage_history') && (
+                  <ToiletDamageHistoryView
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                    onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
+                  />
+                )}
 
-              {activeMenu === 'inspection_slide' && isMenuAllowedForUser(currentUser, 'inspection_slide') && (
-                <ToiletAssetSlideView
-                  currentUser={currentUser}
-                  onNavigateToAssets={(areaId?: string, outletSearch?: string) => {
-                    try {
-                      if (areaId !== undefined) {
-                        sessionStorage.setItem('cinema_xxi_assets_jump_area', areaId);
-                      } else {
-                        sessionStorage.removeItem('cinema_xxi_assets_jump_area');
+                {activeMenu === 'inspection_slide' && isMenuAllowedForUser(currentUser, 'inspection_slide') && (
+                  <ToiletAssetSlideView
+                    currentUser={currentUser}
+                    onNavigateToAssets={(areaId?: string, outletSearch?: string) => {
+                      try {
+                        if (areaId !== undefined) {
+                          sessionStorage.setItem('cinema_xxi_assets_jump_area', areaId);
+                        } else {
+                          sessionStorage.removeItem('cinema_xxi_assets_jump_area');
+                        }
+                        if (outletSearch) {
+                          sessionStorage.setItem('cinema_xxi_assets_jump_search', outletSearch);
+                        } else {
+                          sessionStorage.removeItem('cinema_xxi_assets_jump_search');
+                        }
+                      } catch {
+                        // ignore
                       }
-                      if (outletSearch) {
-                        sessionStorage.setItem('cinema_xxi_assets_jump_search', outletSearch);
-                      } else {
-                        sessionStorage.removeItem('cinema_xxi_assets_jump_search');
+                      handleMenuChange('inspection_assets');
+                    }}
+                    onNavigateToDamageHistory={(areaId?: string, status?: 'all' | 'OPEN' | 'FIXED') => {
+                      try {
+                        if (areaId !== undefined) {
+                          sessionStorage.setItem('cinema_xxi_damage_jump_area', areaId);
+                        } else {
+                          sessionStorage.removeItem('cinema_xxi_damage_jump_area');
+                        }
+                        if (status) {
+                          sessionStorage.setItem('cinema_xxi_damage_jump_status', status);
+                        } else {
+                          sessionStorage.removeItem('cinema_xxi_damage_jump_status');
+                        }
+                      } catch {
+                        // ignore
                       }
-                    } catch {
-                      // ignore
-                    }
-                    handleMenuChange('inspection_assets');
-                  }}
-                  onNavigateToDamageHistory={(areaId?: string, status?: 'all' | 'OPEN' | 'FIXED') => {
-                    try {
-                      if (areaId !== undefined) {
-                        sessionStorage.setItem('cinema_xxi_damage_jump_area', areaId);
-                      } else {
-                        sessionStorage.removeItem('cinema_xxi_damage_jump_area');
-                      }
-                      if (status) {
-                        sessionStorage.setItem('cinema_xxi_damage_jump_status', status);
-                      } else {
-                        sessionStorage.removeItem('cinema_xxi_damage_jump_status');
-                      }
-                    } catch {
-                      // ignore
-                    }
-                    handleMenuChange('inspection_damage_history');
-                  }}
-                  onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
-                />
-              )}
+                      handleMenuChange('inspection_damage_history');
+                    }}
+                    onNavigateToInspectionForm={() => handleMenuChange('inspection_form')}
+                  />
+                )}
 
-              {/* Maintenance Submenus */}
-              {activeMenu.startsWith('maintenance_') && isMenuAllowedForUser(currentUser, activeMenu) && (
-                <MaintenanceScheduleView
-                  currentUser={currentUser}
-                  activeMenu={activeMenu}
-                />
-              )}
+                {/* Maintenance Submenus */}
+                {activeMenu.startsWith('maintenance_') && isMenuAllowedForUser(currentUser, activeMenu) && (
+                  <MaintenanceScheduleView
+                    currentUser={currentUser}
+                    activeMenu={activeMenu}
+                  />
+                )}
 
-              {activeMenu === 'lost_and_found' && isMenuAllowedForUser(currentUser, 'lost_and_found') && (
-                <LostAndFoundView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                />
-              )}
+                {activeMenu === 'lost_and_found' && isMenuAllowedForUser(currentUser, 'lost_and_found') && (
+                  <LostAndFoundView
+                    currentUser={currentUser}
+                    selectedDate={selectedDate}
+                  />
+                )}
 
-              {/* Admin Management */}
-              {activeMenu === 'admin_users_outlets' && isMenuAllowedForUser(currentUser, 'admin_users_outlets') && (
-                <UserOutletManagement
-                  currentUser={currentUser}
-                  onSessionReset={handleLogout}
-                />
-              )}
-              </MenuErrorBoundary>
-            </motion.div>
-          </AnimatePresence>
+                {/* Admin Management */}
+                {activeMenu === 'admin_users_outlets' && isMenuAllowedForUser(currentUser, 'admin_users_outlets') && (
+                  <UserOutletManagement
+                    currentUser={currentUser}
+                    onSessionReset={handleLogout}
+                  />
+                )}
+              </Suspense>
+            </MenuErrorBoundary>
+          </div>
         </main>
       </div>
 
       {/* Cloud DB & OCR Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

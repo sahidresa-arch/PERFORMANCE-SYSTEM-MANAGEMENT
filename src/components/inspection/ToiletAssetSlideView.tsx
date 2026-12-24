@@ -16,7 +16,6 @@ import {
   ToiletAssetAnalyticsResult,
   ToiletDamageAnalyticsResult,
 } from '../../lib/toiletAssetsAnalytics';
-import { exportToiletAssetsToPPTX } from '../../lib/toiletAssetsPptxExport';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -677,6 +676,7 @@ export const ToiletAssetSlideView: React.FC<ToiletAssetSlideViewProps> = ({
   const handleExportPPTX = async () => {
     setIsExportingPPTX(true);
     try {
+      const { exportToiletAssetsToPPTX } = await import('../../lib/toiletAssetsPptxExport');
       await exportToiletAssetsToPPTX({
         scopeTitle,
         generatedDateLabel,

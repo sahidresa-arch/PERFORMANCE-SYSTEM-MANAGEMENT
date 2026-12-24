@@ -2858,15 +2858,30 @@ async function executeAdditionalModulesUpsert(
 
     if (modules.includes('inspection_hidden_outlets')) {
       const hiddenState = StorageService.getInspectionHiddenOutletsState();
-      const payloadUpdatedAt = hiddenState.updatedAt || nowIso;
-      recordSyncTimestamp('__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__', payloadUpdatedAt, true);
-      rowsToUpsert.push({
-        id: '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: [{ ids: hiddenState.ids, updatedAt: payloadUpdatedAt }],
-        updated_at: payloadUpdatedAt,
-      });
+      const hasExplicitHiddenState = Boolean(
+        hiddenState.updatedAt ||
+          hiddenState.ids.length > 0 ||
+          Object.keys(hiddenState.deletedAt).length > 0 ||
+          Object.keys(hiddenState.restoredAt).length > 0
+      );
+      if (hasExplicitHiddenState) {
+        const payloadUpdatedAt = hiddenState.updatedAt || nowIso;
+        recordSyncTimestamp('__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__', payloadUpdatedAt, true);
+        rowsToUpsert.push({
+          id: '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+          outlet_id: '__SYSTEM_SYNC__',
+          date: '2026-01-01',
+          shows: [
+            {
+              ids: hiddenState.ids,
+              deletedAt: hiddenState.deletedAt,
+              restoredAt: hiddenState.restoredAt,
+              updatedAt: payloadUpdatedAt,
+            },
+          ],
+          updated_at: payloadUpdatedAt,
+        });
+      }
     }
 
     if (rowsToUpsert.length > 0) {
@@ -2877,6 +2892,10 @@ async function executeAdditionalModulesUpsert(
     console.warn('Sync additional modules error:', e);
     return false;
   }
+}
+
+export async function syncInspectionHiddenOutletsNow(): Promise<boolean> {
+  return executeAdditionalModulesUpsert(['inspection_hidden_outlets']);
 }
 
 export async function syncDailyQuotesNow(): Promise<boolean> {
@@ -3357,22 +3376,11 @@ export async function mergeRemoteAdditionalModulesToLocal(
     );
     if (hiddenOutletsRow && Array.isArray(hiddenOutletsRow.shows) && hiddenOutletsRow.shows[0]) {
       const payload = hiddenOutletsRow.shows[0];
-      if (payload && Array.isArray(payload.ids)) {
+      if (payload && typeof payload === 'object') {
         const remoteUpdatedAt = String(payload.updatedAt || hiddenOutletsRow.updated_at || '');
-        const localState = StorageService.getInspectionHiddenOutletsState();
-        const remoteMs = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : 0;
-        const localMs = localState.updatedAt ? Date.parse(localState.updatedAt) : 0;
-        if (!localState.updatedAt || remoteMs >= localMs) {
-          const cleanRemoteIds: string[] = Array.from(
-            new Set<string>(payload.ids.map((v: any) => String(v || '').trim()).filter(Boolean))
-          );
-          if (
-            JSON.stringify(cleanRemoteIds) !== JSON.stringify(localState.ids) ||
-            remoteUpdatedAt !== localState.updatedAt
-          ) {
-            StorageService.saveInspectionHiddenOutletIds(cleanRemoteIds, true, remoteUpdatedAt);
-            updated = true;
-          }
+        const mergeRes = StorageService.mergeRemoteInspectionHiddenOutlets(payload, remoteUpdatedAt);
+        if (mergeRes.changed) {
+          updated = true;
         }
       }
     }
@@ -3745,6 +3753,29 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
       });
     }
 
+    const hiddenOutletsState = StorageService.getInspectionHiddenOutletsState();
+    if (
+      hiddenOutletsState.updatedAt ||
+      hiddenOutletsState.ids.length > 0 ||
+      Object.keys(hiddenOutletsState.deletedAt).length > 0 ||
+      Object.keys(hiddenOutletsState.restoredAt).length > 0
+    ) {
+      batchRecords.push({
+        id: '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+        outlet_id: '__SYSTEM_SYNC__',
+        date: '2026-01-01',
+        shows: [
+          {
+            ids: hiddenOutletsState.ids,
+            deletedAt: hiddenOutletsState.deletedAt,
+            restoredAt: hiddenOutletsState.restoredAt,
+            updatedAt: hiddenOutletsState.updatedAt || '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        updated_at: hiddenOutletsState.updatedAt || getSeedTs('__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__'),
+      });
+    }
+
     if (batchRecords.length > 0) {
       await callInternalSyncUpsert({
         table: 'cinema_sales',
@@ -4023,6 +4054,16 @@ function handleRealtimeRowTrigger(
   }
   if (rowId === '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__' && Array.isArray(payloadRow?.shows)) {
     absorbRealtimeToiletDamageHistory(payloadRow.shows, incomingUpdatedAt || payloadRow.updated_at);
+    return;
+  }
+  if (
+    rowId === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__' &&
+    Array.isArray(payloadRow?.shows) &&
+    payloadRow.shows[0]
+  ) {
+    const ts = String(incomingUpdatedAt || payloadRow.updated_at || '');
+    if (ts) recordSyncTimestamp('__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__', ts, false);
+    StorageService.mergeRemoteInspectionHiddenOutlets(payloadRow.shows[0], ts);
     return;
   }
   if (

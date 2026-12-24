@@ -52,7 +52,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   onNavigate,
   onDateChange,
 }) => {
-  const [, setSyncTick] = useState(0);
+  const [syncTick, setSyncTick] = useState(0);
   const [selectedAreaId, setSelectedAreaId] = useState<string>('all');
 
   useEffect(() => {
@@ -85,7 +85,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   const hiddenOutletIdSet = useMemo(
     () => new Set(StorageService.getInspectionHiddenOutletIds()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedDate]
+    [selectedDate, syncTick]
   );
 
   const allOutlets = useMemo(() => {
@@ -153,14 +153,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         ...ins,
         outletId: resolveMigratedOutletId(ins.outletId),
       }));
-  }, [selectedDate, outletIdSet]);
+  }, [selectedDate, outletIdSet, syncTick]);
 
   const openDamages = useMemo(() => {
     return StorageService.getToiletDamageHistory().filter(
       (d) =>
         d.status === 'OPEN' && outletIdSet.has(resolveMigratedOutletId(d.outletId))
     );
-  }, [outletIdSet]);
+  }, [outletIdSet, syncTick]);
 
   const maintenanceRecords = StorageService.getMaintenanceRecords();
   const lostFoundOpenCount = useMemo(() => {
@@ -169,7 +169,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         lf.status === 'Tersimpan' &&
         outletIdSet.has(resolveMigratedOutletId(lf.outletId))
     ).length;
-  }, [outletIdSet]);
+  }, [outletIdSet, syncTick]);
 
   // Compute inspection stats
   const inspectionStats = useMemo(() => {

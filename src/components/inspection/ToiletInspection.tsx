@@ -1761,44 +1761,54 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   }, [isAreaScoped, scopedAreaDisplayLabel, selectedAreaId, areas]);
 
   // Calculate detailed compliance per outlet (mengikuti Filter Area / Outlet yang sedang aktif)
-  const outletsCompliance = useMemo(
-    () =>
-      filteredOutlets.map((o) => {
-        const normId = resolveMigratedOutletId(o.id);
-        const outletInspections = inspections.filter(
-          (ins) => resolveMigratedOutletId(ins.outletId) === normId
-        );
-        const completedShowsPria = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => ins.type === 'Pria' && Number(ins.showNumber) === sNum)
-        ).length;
-        const completedShowsWanita = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => ins.type === 'Wanita' && Number(ins.showNumber) === sNum)
-        ).length;
+  const outletsCompliance = useMemo(() => {
+    const byOutlet = new Map<string, ToiletInspectionRecord[]>();
+    for (const ins of inspections) {
+      const nid = resolveMigratedOutletId(ins.outletId);
+      const bucket = byOutlet.get(nid);
+      if (bucket) {
+        bucket.push(ins);
+      } else {
+        byOutlet.set(nid, [ins]);
+      }
+    }
 
-        // Shows that have at least one inspection
-        const uniqueShowsSubmitted = [1, 2, 3, 4, 5].filter((sNum) =>
-          outletInspections.some((ins) => Number(ins.showNumber) === sNum)
-        ).length;
+    return filteredOutlets.map((o) => {
+      const normId = resolveMigratedOutletId(o.id);
+      const outletInspections = byOutlet.get(normId) || [];
+      const priaShows = new Set<number>();
+      const wanitaShows = new Set<number>();
+      const allShows = new Set<number>();
+      let hasAnyR = false;
 
-        const totalSubmittedInspections = outletInspections.length;
-        const hasAnyR = outletInspections.some((ins) =>
-          Object.values(ins.checklist || {}).includes('R')
-        );
+      for (const ins of outletInspections) {
+        const sNum = Number(ins.showNumber);
+        if (sNum >= 1 && sNum <= 5) {
+          allShows.add(sNum);
+          if (ins.type === 'Pria') priaShows.add(sNum);
+          else if (ins.type === 'Wanita') wanitaShows.add(sNum);
+        }
+        if (!hasAnyR && ins.checklist && Object.values(ins.checklist).includes('R')) {
+          hasAnyR = true;
+        }
+      }
 
-        return {
-          outlet: o,
-          totalSubmittedInspections,
-          uniqueShowsSubmitted,
-          completedShowsPria,
-          completedShowsWanita,
-          hasAnyR,
-          isUnreported: totalSubmittedInspections === 0,
-          isPartial: totalSubmittedInspections > 0 && uniqueShowsSubmitted < 5,
-          isComplete: uniqueShowsSubmitted === 5,
-        };
-      }),
-    [filteredOutlets, inspections]
-  );
+      const totalSubmittedInspections = outletInspections.length;
+      const uniqueShowsSubmitted = allShows.size;
+
+      return {
+        outlet: o,
+        totalSubmittedInspections,
+        uniqueShowsSubmitted,
+        completedShowsPria: priaShows.size,
+        completedShowsWanita: wanitaShows.size,
+        hasAnyR,
+        isUnreported: totalSubmittedInspections === 0,
+        isPartial: totalSubmittedInspections > 0 && uniqueShowsSubmitted < 5,
+        isComplete: uniqueShowsSubmitted === 5,
+      };
+    });
+  }, [filteredOutlets, inspections]);
 
   const unreportedList = useMemo(
     () => outletsCompliance.filter((item) => item.isUnreported),

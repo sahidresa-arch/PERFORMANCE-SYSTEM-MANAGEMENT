@@ -111,6 +111,67 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     ? incomingRow.updated_at
     : existingRow.updated_at;
 
+  if (rowId === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__') {
+    const exPayload = existingRow.shows[0] || {};
+    const incPayload = incomingRow.shows[0] || {};
+    const deletedAt: Record<string, string> = {};
+    const restoredAt: Record<string, string> = {};
+
+    const absorbMaps = (p: any, fallbackTs: string) => {
+      if (!p || typeof p !== 'object') return;
+      if (p.deletedAt && typeof p.deletedAt === 'object') {
+        for (const [k, v] of Object.entries(p.deletedAt)) {
+          const id = String(k || '').trim();
+          const ts = String(v || '').trim();
+          if (id && ts && (!deletedAt[id] || isNewerOrEqualIso(ts, deletedAt[id]))) {
+            deletedAt[id] = ts;
+          }
+        }
+      }
+      if (p.restoredAt && typeof p.restoredAt === 'object') {
+        for (const [k, v] of Object.entries(p.restoredAt)) {
+          const id = String(k || '').trim();
+          const ts = String(v || '').trim();
+          if (id && ts && (!restoredAt[id] || isNewerOrEqualIso(ts, restoredAt[id]))) {
+            restoredAt[id] = ts;
+          }
+        }
+      }
+      if (Array.isArray(p.ids)) {
+        for (const rawId of p.ids) {
+          const id = String(rawId || '').trim();
+          const hasExplicitDel = p.deletedAt && typeof p.deletedAt === 'object' && p.deletedAt[id];
+          if (id && !hasExplicitDel && (!deletedAt[id] || isNewerOrEqualIso(fallbackTs, deletedAt[id]))) {
+            deletedAt[id] = fallbackTs;
+          }
+        }
+      }
+    };
+
+    absorbMaps(exPayload, String(exPayload.updatedAt || existingRow.updated_at || '2026-01-01T00:00:00.000Z'));
+    absorbMaps(incPayload, String(incPayload.updatedAt || incomingRow.updated_at || '2026-01-01T00:00:00.000Z'));
+
+    const activeIds = Object.keys(deletedAt).filter((id) => {
+      const dTs = deletedAt[id] || '';
+      const rTs = restoredAt[id] || '';
+      return Boolean(dTs) && (!rTs || dTs > rTs);
+    });
+
+    return {
+      ...existingRow,
+      ...incomingRow,
+      updated_at: bestUpdatedAt,
+      shows: [
+        {
+          ids: activeIds,
+          deletedAt,
+          restoredAt,
+          updatedAt: bestUpdatedAt,
+        },
+      ],
+    };
+  }
+
   const isPerDateInspRow = rowId.startsWith('__INSP_DATE_');
   const isInspectionRow =
     rowId === '__SYSTEM_SYNC_INSPECTIONS__' ||
@@ -776,13 +837,24 @@ async function persistEdgeStore(
       }
     }
 
-    // Throttle monolithic snapshot heavily (every 5 minutes) and keep bounded so CPU never exceeds 10ms
+    // Throttle monolithic snapshot heavily (every 5 minutes), EXCEPT for critical small registry rows
+    // like deleted/hidden outlets, outlets, areas, or users so they are never lost between isolates
+    const hasCriticalRegistryDirty = Boolean(
+      dirtyEntries?.some((e) =>
+        e &&
+        (e.id === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__' ||
+          e.id === '__SYSTEM_SYNC_OUTLETS__' ||
+          e.id === '__SYSTEM_SYNC_AREAS__' ||
+          e.id === '__SYSTEM_SYNC_USERS__')
+      )
+    );
     const now = Date.now();
     const shouldWriteEdgeSnapshot =
+      hasCriticalRegistryDirty ||
       now - (g.__CINEMA_XXI_EDGE_STORE__.lastEdgeCachePersistAt || 0) >= 300000;
     const shouldWriteKv =
       Boolean(env && env.SYNC_KV && typeof env.SYNC_KV.put === 'function') &&
-      now - (g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt || 0) >= 300000;
+      (hasCriticalRegistryDirty || now - (g.__CINEMA_XXI_EDGE_STORE__.lastKvPersistAt || 0) >= 300000);
 
     if (!shouldWriteEdgeSnapshot && !shouldWriteKv) {
       return;
@@ -1103,6 +1175,21 @@ export default {
               await hydrateSpecificEdgeCacheRecords(store, queryTblName, [eqIdVal]);
             } else if (inIdVals && inIdVals.length > 0) {
               await hydrateSpecificEdgeCacheRecords(store, queryTblName, inIdVals);
+            } else if (likeIdPrefix && likeIdPrefix.startsWith('__SYSTEM_SYNC_') && queryTblName === 'cinema_sales') {
+              await hydrateSpecificEdgeCacheRecords(store, 'cinema_sales', [
+                '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
+                '__SYSTEM_SYNC_OUTLETS__',
+                '__SYSTEM_SYNC_AREAS__',
+                '__SYSTEM_SYNC_USERS__',
+                '__SYSTEM_SYNC_TOILET_ASSETS__',
+                '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
+                '__SYSTEM_SYNC_MAINTENANCE__',
+                '__SYSTEM_SYNC_LOST_FOUND__',
+                '__SYSTEM_SYNC_DAILY_QUOTES__',
+                '__SYSTEM_SYNC_IOT_MONITORING__',
+                '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
+                '__SYSTEM_SYNC_INSPECTIONS__',
+              ]);
             }
           }
 
