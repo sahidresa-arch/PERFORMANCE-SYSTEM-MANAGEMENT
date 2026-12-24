@@ -3,35 +3,21 @@ import { motion } from 'motion/react';
 import { User } from '../../types';
 import {
   LayoutDashboard,
-  DollarSign,
-  BarChart3,
-  CalendarDays,
-  FileSpreadsheet,
-  UtensilsCrossed,
-  Target,
   Presentation,
-  Film,
-  Compass,
   History,
   ClipboardCheck,
   CheckSquare,
   ShieldCheck,
   Settings,
-  Calculator,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Users,
   PackageSearch,
-  Trophy,
-  UserCheck,
-  CupSoda,
   Wrench,
   Armchair,
   Layers,
   Droplets,
   Sun,
-  MapPin,
   Flame,
   Database,
 } from 'lucide-react';
@@ -74,18 +60,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (menu.startsWith('maintenance_')) return 'maintenance';
       return 'inspection';
     }
-    if (menu.startsWith('sales_')) return 'sales';
-    if (menu.startsWith('sdm_')) return 'sdm';
-    if (menu.startsWith('occupancy_')) return 'occupancy';
     if (menu.startsWith('inspection_')) return 'inspection';
-    if (menu.startsWith('accounting_')) return 'accounting';
-    if (menu.startsWith('hc_')) return 'hc';
     if (menu.startsWith('maintenance_')) return 'maintenance';
     return null;
   };
 
   const [openGroup, setOpenGroup] = useState<string | null>(() => {
-    return getGroupForMenu(activeMenu) ?? 'sales';
+    return getGroupForMenu(activeMenu) ?? 'inspection';
   });
 
   // Automatically open parent accordion smoothly when activeMenu changes externally
@@ -100,12 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setOpenGroup((prev) => (prev === groupName ? null : groupName));
   };
 
-  const isSalesActive = activeMenu.startsWith('sales_');
-  const isSdmActive = activeMenu.startsWith('sdm_');
-  const isOccupancyActive = activeMenu.startsWith('occupancy_');
   const isInspectionActive = activeMenu.startsWith('inspection_');
-  const isAccountingActive = activeMenu.startsWith('accounting_');
-  const isHcActive = activeMenu.startsWith('hc_');
   const isMaintenanceActive = activeMenu.startsWith('maintenance_');
 
   function getRoleTitle(user: User | null) {
@@ -459,40 +435,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {canShowGroup('dashboard') &&
               renderStandaloneMainButton('dashboard', 'Dashboard', LayoutDashboard)}
 
-            {/* 1. SALES SYSTEM ACCORDION */}
-            {canShowGroup('sales') &&
-              renderAccordionSection('sales', 'Sales System', DollarSign, isSalesActive, (
-                <>
-                  {renderSubMenuItem('sales_performance', 'Performance Dashboard', BarChart3, 0)}
-                  {renderSubMenuItem('sales_input', 'Input Data Sales', CalendarDays, 1)}
-                  {renderSubMenuItem('sales_rekap_daily', 'Tabel Rekap Daily', FileSpreadsheet, 2)}
-                  {renderSubMenuItem('sales_baking', 'Penjualan Baking', UtensilsCrossed, 3)}
-                  {renderSubMenuItem('sales_kpi_summary', 'KPI Summary', Target, 4)}
-                  {renderSubMenuItem('sales_google_slide', 'Google Slide KPI', Presentation, 5)}
-                </>
-              ))}
-
-            {/* 2. PERFORMANCE SDM ACCORDION */}
-            {canShowGroup('sdm') &&
-              renderAccordionSection('sdm', 'Performance SDM', Trophy, isSdmActive, (
-                <>
-                  {renderSubMenuItem('sdm_input', 'Input Sales & Item Kasir', UserCheck, 0)}
-                  {renderSubMenuItem('sdm_leaderboard', 'Ranking & Leaderboard Kasir', Trophy, 1)}
-                  {renderSubMenuItem('sdm_beverage_category', 'Produk Perkategori', CupSoda, 2)}
-                </>
-              ))}
-
-            {/* 3. OKUPANSI RATE ACCORDION */}
-            {canShowGroup('occupancy') &&
-              renderAccordionSection('occupancy', 'Okupansi Rate', Film, isOccupancyActive, (
-                <>
-                  {renderSubMenuItem('occupancy_rekap', 'Rekap Okupansi Outlet', FileSpreadsheet, 0)}
-                  {renderSubMenuItem('occupancy_market_intel', 'Market Intelligence', Compass, 1)}
-                  {renderSubMenuItem('occupancy_movie_history', 'History Rekap Film', History, 2)}
-                </>
-              ))}
-
-            {/* 3. CARD INSPECTION ACCORDION */}
+            {/* CARD INSPECTION ACCORDION */}
             {canShowGroup('inspection') &&
               renderAccordionSection('inspection', 'Card Inspection', ClipboardCheck, isInspectionActive, (
                 <>
@@ -504,24 +447,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </>
               ))}
 
-            {/* 4. ACCOUNTING ACCORDION */}
-            {canShowGroup('accounting') &&
-              renderAccordionSection('accounting', 'Accounting', Calculator, isAccountingActive, (
-                <>
-                  {renderSubMenuItem('accounting_bopo', 'BOPO', DollarSign, 0)}
-                </>
-              ))}
-
-            {/* 5. HC AREA ACCORDION */}
-            {canShowGroup('hc') &&
-              renderAccordionSection('hc', 'HC Area', Users, isHcActive, (
-                <>
-                  {renderSubMenuItem('hc_employees', 'Data Karyawan', Users, 0)}
-                  {renderSubMenuItem('hc_kpi', 'KPI Karyawan', Target, 1)}
-                </>
-              ))}
-
-            {/* 6. MAINTENANCE ACCORDION */}
+            {/* MAINTENANCE ACCORDION */}
             {canShowGroup('maintenance') &&
               renderAccordionSection('maintenance', 'Maintenance', Wrench, isMaintenanceActive, (
                 <>
@@ -533,17 +459,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </>
               ))}
 
-            {/* 7. LOST N FOUND STANDALONE MENU */}
+            {/* LOST N FOUND STANDALONE MENU */}
             {canShowGroup('lost_and_found') && (
               <div>
                 {renderStandaloneMainButton('lost_and_found', 'Lost N Found', PackageSearch)}
-              </div>
-            )}
-
-            {/* 9. GOOGLE REVIEW STANDALONE MENU */}
-            {canShowGroup('google_review') && (
-              <div>
-                {renderStandaloneMainButton('google_review', 'Google Review', MapPin)}
               </div>
             )}
 
@@ -568,13 +487,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               whileHover={{ x: collapsed ? 0 : 3 }}
               whileTap={{ scale: 0.96 }}
               onClick={onOpenSettings}
-              title="Koneksi & OCR API"
+              title="Koneksi & Sync Cloud"
               className={`group w-full h-[42px] px-3.5 flex items-center rounded-xl text-[#6B7280] hover:text-[#4A1D6A] hover:bg-[#F3E8FF]/60 transition-colors duration-200 cursor-pointer text-left ${
                 collapsed ? 'justify-center px-0' : 'space-x-3'
               }`}
             >
               <Settings className="w-4 h-4 shrink-0 transition-transform duration-500 group-hover:rotate-90" />
-              {!collapsed && <span className="truncate">Koneksi & OCR API</span>}
+              {!collapsed && <span className="truncate">Koneksi &amp; Sync Cloud</span>}
             </motion.button>
           </div>
         )}

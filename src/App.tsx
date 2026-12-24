@@ -13,28 +13,12 @@ import { Sidebar } from './components/layout/Sidebar';
 import { LoginView } from './components/auth/LoginView';
 import { SplashScreen } from './components/auth/SplashScreen';
 import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
-import { InputDataSales } from './components/sales/InputDataSales';
-import { TabelRekapDaily } from './components/sales/TabelRekapDaily';
-import { PerformanceDashboard } from './components/sales/PerformanceDashboard';
-import { PenjualanBaking } from './components/sales/PenjualanBaking';
-import { KPISummary } from './components/sales/KPISummary';
-import { GoogleSlideKPI } from './components/sales/GoogleSlideKPI';
-import { RekapOkupansi } from './components/occupancy/RekapOkupansi';
-import { MarketIntelligence } from './components/occupancy/MarketIntelligence';
-import { HistoryRekapFilm } from './components/occupancy/HistoryRekapFilm';
 import { ToiletInspection } from './components/inspection/ToiletInspection';
 import { ToiletDamageHistoryView } from './components/inspection/ToiletDamageHistoryView';
 import { ToiletAssetSlideView } from './components/inspection/ToiletAssetSlideView';
-import { BopoView } from './components/accounting/BopoView';
 import { UserOutletManagement } from './components/admin/UserOutletManagement';
-import { EmployeesView } from './components/hc/EmployeesView';
-import { KpiKaryawanView } from './components/hc/KpiKaryawanView';
 import { LostAndFoundView } from './components/lost_found/LostAndFoundView';
-import { CashierPerformanceInput } from './components/sdm/CashierPerformanceInput';
-import { CashierLeaderboard } from './components/sdm/CashierLeaderboard';
-import { CashierBeverageCategoryView } from './components/sdm/CashierBeverageCategoryView';
 import { MaintenanceScheduleView } from './components/maintenance/MaintenanceScheduleView';
-import { GoogleReviewView } from './components/reviews/GoogleReviewView';
 import { SettingsModal } from './components/settings/SettingsModal';
 
 class MenuErrorBoundary extends React.Component<
@@ -104,13 +88,7 @@ function getDefaultMenuForRole(user?: User | null): string {
   ) {
     if (user.allowedMenuGroups.includes('inspection')) return 'inspection_dashboard';
     if (user.allowedMenuGroups.includes('maintenance')) return 'maintenance_kursi';
-    if (user.allowedMenuGroups.includes('sales')) return 'sales_performance';
-    if (user.allowedMenuGroups.includes('sdm')) return 'sdm_input';
-    if (user.allowedMenuGroups.includes('occupancy')) return 'occupancy_rekap';
-    if (user.allowedMenuGroups.includes('accounting')) return 'accounting_bopo';
-    if (user.allowedMenuGroups.includes('hc')) return 'hc_employees';
     if (user.allowedMenuGroups.includes('lost_and_found')) return 'lost_and_found';
-    if (user.allowedMenuGroups.includes('google_review')) return 'google_review';
     if (user.allowedMenuGroups.includes('admin')) return 'admin_users_outlets';
   }
   return 'dashboard';
@@ -126,7 +104,7 @@ function isMenuAllowedForUser(user: User | null, menu: string): boolean {
   }
   if (Array.isArray(user.allowedMenuGroups) && user.allowedMenuGroups.length > 0) {
     return user.allowedMenuGroups.some((grp) =>
-      grp === 'dashboard' || grp === 'lost_and_found' || grp === 'google_review'
+      grp === 'dashboard' || grp === 'lost_and_found'
         ? menu === grp
         : menu.startsWith(`${grp}_`)
     );
@@ -144,7 +122,6 @@ export default function App() {
     getDefaultMenuForRole(StorageService.getCurrentUser())
   );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isMapsQuotaExceeded, setIsMapsQuotaExceeded] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('cinema_xxi_sidebar_collapsed') === 'true';
@@ -314,12 +291,6 @@ export default function App() {
     syncDocumentBranding(currentUser);
   }, [currentUser]);
 
-  useEffect(() => {
-    const handleQuotaExceeded = () => setIsMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-  }, []);
-
   const handleLogout = () => {
     StorageService.resetSession();
     setShowSplash(false);
@@ -363,24 +334,6 @@ export default function App() {
           user={currentUser}
           onComplete={() => setShowSplash(false)}
         />
-      )}
-
-      {/* Google Maps Platform Case A Quota Exceeded Banner */}
-      {isMapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
       )}
 
       {/* Top Header */}
@@ -445,98 +398,6 @@ export default function App() {
                   onNavigate={handleMenuChange}
                   onDateChange={setSelectedDate}
                 />
-              )}
-
-              {/* Sales System Submenus */}
-              {activeMenu === 'sales_input' && isMenuAllowedForUser(currentUser, 'sales_input') && (
-                <InputDataSales
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {activeMenu === 'sales_rekap_daily' && isMenuAllowedForUser(currentUser, 'sales_rekap_daily') && (
-                <TabelRekapDaily
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {activeMenu === 'sales_performance' && isMenuAllowedForUser(currentUser, 'sales_performance') && (
-                <PerformanceDashboard
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {activeMenu === 'sales_baking' && isMenuAllowedForUser(currentUser, 'sales_baking') && (
-                <PenjualanBaking
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                />
-              )}
-
-              {activeMenu === 'sales_kpi_summary' && isMenuAllowedForUser(currentUser, 'sales_kpi_summary') && (
-                <KPISummary
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {activeMenu === 'sales_google_slide' && isMenuAllowedForUser(currentUser, 'sales_google_slide') && (
-                <GoogleSlideKPI
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {/* Performance SDM Submenus */}
-              {activeMenu === 'sdm_input' && isMenuAllowedForUser(currentUser, 'sdm_input') && (
-                <CashierPerformanceInput
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  onNavigateToLeaderboard={() => handleMenuChange('sdm_leaderboard')}
-                />
-              )}
-
-              {activeMenu === 'sdm_leaderboard' && isMenuAllowedForUser(currentUser, 'sdm_leaderboard') && (
-                <CashierLeaderboard
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  onNavigateToInput={() => handleMenuChange('sdm_input')}
-                />
-              )}
-
-              {activeMenu === 'sdm_beverage_category' && isMenuAllowedForUser(currentUser, 'sdm_beverage_category') && (
-                <CashierBeverageCategoryView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                  onNavigateToInput={() => handleMenuChange('sdm_input')}
-                />
-              )}
-
-              {/* Okupansi Rate Submenus */}
-              {activeMenu === 'occupancy_rekap' && isMenuAllowedForUser(currentUser, 'occupancy_rekap') && (
-                <RekapOkupansi
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                  onDateChange={setSelectedDate}
-                />
-              )}
-
-              {activeMenu === 'occupancy_market_intel' && isMenuAllowedForUser(currentUser, 'occupancy_market_intel') && (
-                <MarketIntelligence currentUser={currentUser} />
-              )}
-
-              {activeMenu === 'occupancy_movie_history' && isMenuAllowedForUser(currentUser, 'occupancy_movie_history') && (
-                <HistoryRekapFilm currentUser={currentUser} />
               )}
 
               {/* Card Inspection Submenus */}
@@ -622,29 +483,6 @@ export default function App() {
                 />
               )}
 
-              {/* Accounting Submenus */}
-              {activeMenu === 'accounting_bopo' && isMenuAllowedForUser(currentUser, 'accounting_bopo') && (
-                <BopoView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                />
-              )}
-
-              {/* HC Area Submenus */}
-              {activeMenu === 'hc_employees' && isMenuAllowedForUser(currentUser, 'hc_employees') && (
-                <EmployeesView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                />
-              )}
-
-              {activeMenu === 'hc_kpi' && isMenuAllowedForUser(currentUser, 'hc_kpi') && (
-                <KpiKaryawanView
-                  currentUser={currentUser}
-                  selectedDate={selectedDate}
-                />
-              )}
-
               {/* Maintenance Submenus */}
               {activeMenu.startsWith('maintenance_') && isMenuAllowedForUser(currentUser, activeMenu) && (
                 <MaintenanceScheduleView
@@ -658,10 +496,6 @@ export default function App() {
                   currentUser={currentUser}
                   selectedDate={selectedDate}
                 />
-              )}
-
-              {activeMenu === 'google_review' && isMenuAllowedForUser(currentUser, 'google_review') && (
-                <GoogleReviewView currentUser={currentUser} />
               )}
 
               {/* Admin Management */}

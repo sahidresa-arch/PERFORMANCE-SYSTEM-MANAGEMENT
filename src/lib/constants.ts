@@ -1,4 +1,4 @@
-import { Area, Outlet, BakingProduct, User } from '../types';
+import { Area, Outlet, User } from '../types';
 import { EXTRA_MAINTENANCE_AREAS, MIGRATED_AREA_EXTRA_OUTLETS } from './data/aparExtraOutlets';
 
 export const INITIAL_AREAS: Area[] = [
@@ -385,37 +385,6 @@ export const INITIAL_OUTLETS: Outlet[] = [
       { name: 'Studio 3', capacity: 134 },
     ],
   },
-];
-
-export const BAKING_PRODUCTS: BakingProduct[] = [
-  { id: 1, name: 'Donut Choco Cheese', unit: 'PCS', targetDefault: 30 },
-  { id: 2, name: 'Donut Cokelat', unit: 'PCS', targetDefault: 30 },
-  { id: 3, name: 'Donut Keju', unit: 'PCS', targetDefault: 25 },
-  { id: 4, name: 'Bagelan', unit: 'PCS', targetDefault: 20 },
-  { id: 5, name: 'Gambang', unit: 'PCS', targetDefault: 20 },
-  { id: 6, name: 'Signature Cookies (Mini)', unit: 'PCS', targetDefault: 15 },
-  { id: 7, name: 'Gluten Free Oat Cookies (Mini)', unit: 'PCS', targetDefault: 15 },
-  { id: 8, name: 'Brownies Cookies', unit: 'PCS', targetDefault: 20 },
-  { id: 9, name: 'Tahu Ikan Oma Giok', unit: 'PCS', targetDefault: 35 },
-  { id: 10, name: 'Risoles Smoked Beef', unit: 'PCS', targetDefault: 40 },
-  { id: 11, name: 'Roti Dark Choco Peanut', unit: 'PCS', targetDefault: 25 },
-  { id: 12, name: 'Roti Long John Keju Mini', unit: 'PCS', targetDefault: 20 },
-  { id: 13, name: 'Roti Long John Cokelat Mini', unit: 'PCS', targetDefault: 20 },
-  { id: 14, name: 'New Butter Stick', unit: 'PCS', targetDefault: 25 },
-  { id: 15, name: 'Bun Burger Roll', unit: 'PCS', targetDefault: 30 },
-  { id: 16, name: 'Roti Sosis', unit: 'PCS', targetDefault: 30 },
-  { id: 17, name: 'Simple Syrup Pandan', unit: 'BTL', targetDefault: 5 },
-  { id: 18, name: 'Simple Syrup Reguler', unit: 'BTL', targetDefault: 5 },
-  { id: 19, name: 'Pretzel Cream Cheese', unit: 'PCS', targetDefault: 20 },
-  { id: 20, name: 'Pretzel Srikaya Pandan', unit: 'PCS', targetDefault: 20 },
-  { id: 21, name: 'Brioche Choco Cheese', unit: 'PCS', targetDefault: 20 },
-  { id: 22, name: 'Flat Croissant', unit: 'PCS', targetDefault: 25 },
-  { id: 23, name: 'Jalapeno', unit: 'TPIS', targetDefault: 15 },
-  { id: 24, name: 'Croffle Nutella', unit: 'PCS', targetDefault: 30 },
-  { id: 25, name: 'Croffle Nutella (Mini)', unit: 'PCS', targetDefault: 25 },
-  { id: 26, name: 'Croffle Original', unit: 'PCS', targetDefault: 35 },
-  { id: 27, name: 'Croffle Original (Mini)', unit: 'PCS', targetDefault: 25 },
-  { id: 28, name: 'Roti Sri Kaya', unit: 'PCS', targetDefault: 25 },
 ];
 
 // Definisi Lengkap Daftar Pengguna Sistem Cinema XXI (Sesuai Gambar 1 & Gambar 2, Tanpa Duplikasi)
@@ -1900,14 +1869,4 @@ export const CHECKLIST_ITEMS = [
   { key: 'sticker', label: 'Sticker', icon: 'sticker' },
   { key: 'fhu', label: 'FHU', icon: 'archive' },
   { key: 'exhaust', label: 'Exhaust', icon: 'fan' },
-] as const;
-
-export const GENRE_LIST = [
-  'Action',
-  'Drama',
-  'Horror',
-  'Comedy',
-  'Family',
-  'Religion',
-  'Animation',
 ] as const;

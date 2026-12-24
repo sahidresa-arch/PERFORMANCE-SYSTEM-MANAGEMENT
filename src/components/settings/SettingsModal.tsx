@@ -11,7 +11,6 @@ import {
   getPendingUpsertCount,
   scheduleLocalVaultBackup,
 } from '../../lib/localVault';
-import { MistralService } from '../../lib/mistral';
 import {
   Database,
   X,
@@ -21,13 +20,10 @@ import {
   RotateCcw,
   Download,
   Upload,
-  Cpu,
   UploadCloud,
   Copy,
   ChevronDown,
   ChevronUp,
-  KeyRound,
-  Sparkles,
   ShieldCheck,
 } from 'lucide-react';
 
@@ -47,16 +43,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [egressFreeMode, setEgressFreeMode] = useState<boolean>(
     currentConfig.egressFreeMode !== false
   );
-  const [mistralKey, setMistralKey] = useState(currentConfig.mistralApiKey || '');
-  const [ocrProvider, setOcrProvider] = useState<'gemini' | 'mistral'>(
-    currentConfig.ocrProvider || 'gemini'
-  );
 
   const [testStatus, setTestStatus] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
-
-  const [mistralStatus, setMistralStatus] = useState<string | null>(null);
-  const [isTestingMistral, setIsTestingMistral] = useState(false);
 
   const [isUploadingSupabase, setIsUploadingSupabase] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
@@ -120,7 +109,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await uploadAllLocalToSupabase();
       if (res.success) {
         setUploadStatus(
-          `Berhasil sinkronisasi! ${res.salesCount} sales, ${res.occupancyCount} okupansi, ${res.inspectionCount} inspection, & ${res.employeeCount || 0} data karyawan telah aktif di Internal Server Sync Engine & Cloud.`
+          `Berhasil sinkronisasi! ${res.inspectionCount} data Card Inspection, Maintenance, Aset Toilet & User telah aktif di Internal Server Sync Engine & Cloud.`
         );
       } else {
         setUploadStatus(
@@ -131,24 +120,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setUploadStatus(`Gagal sinkronisasi: ${e.message}`);
     } finally {
       setIsUploadingSupabase(false);
-    }
-  };
-
-  const handleTestMistral = async () => {
-    if (!mistralKey) {
-      setMistralStatus('Harap masukkan API Key Mistral terlebih dahulu.');
-      return;
-    }
-
-    setIsTestingMistral(true);
-    setMistralStatus('Memverifikasi API Key Mistral...');
-    try {
-      const res = await MistralService.testConnection(mistralKey);
-      setMistralStatus(res.message);
-    } catch {
-      setMistralStatus('Gagal memverifikasi API Key Mistral.');
-    } finally {
-      setIsTestingMistral(false);
     }
   };
 
@@ -192,8 +163,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       supabaseAnonKey,
       supabaseConnected: Boolean(supabaseUrl && supabaseAnonKey),
       egressFreeMode,
-      mistralApiKey: mistralKey,
-      ocrProvider,
     });
     setSaveSuccess(true);
     setTimeout(() => {
@@ -210,68 +179,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleExportBackup = () => {
-    const occupancyEntries: Array<{ outletId: string; date: string; data: any[] }> = [];
-    try {
-      const seenKeys = new Set<string>();
-      const manifestRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
-      if (manifestRaw) {
-        const manifest = JSON.parse(manifestRaw);
-        Object.values(manifest).forEach((entry: any) => {
-          if (entry && entry.outletId && entry.date && Array.isArray(entry.data)) {
-            const k = `${entry.outletId}_${entry.date}`;
-            if (!seenKeys.has(k)) {
-              seenKeys.add(k);
-              occupancyEntries.push({
-                outletId: entry.outletId,
-                date: entry.date,
-                data: entry.data,
-              });
-            }
-          }
-        });
-      }
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key || !key.startsWith('cinema_xxi_occupancy_records_')) continue;
-        const suffix = key.replace('cinema_xxi_occupancy_records_', '');
-        const match = suffix.match(/^(.+)_(\d{4}-\d{2}-\d{2})$/);
-        if (!match) continue;
-        const [, outletId, date] = match;
-        const k = `${outletId}_${date}`;
-        if (seenKeys.has(k)) continue;
-        try {
-          const parsed = JSON.parse(localStorage.getItem(key) || '[]');
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            seenKeys.add(k);
-            occupancyEntries.push({ outletId, date, data: parsed });
-          }
-        } catch {
-          // ignore malformed entry
-        }
-      }
-    } catch {
-      // ignore occupancy scan errors
-    }
-
     const data = {
-      version: 2,
-      sales: StorageService.getUserSalesOverrides(),
-      baking: StorageService.getBakingSales(),
+      version: 3,
       inspections: StorageService.getInspections(),
-      occupancyEntries,
-      movies: StorageService.getMovieHistory(),
       outlets: StorageService.getOutlets(),
       areas: StorageService.getAreas(),
       users: StorageService.getUsersList(),
-      employees: StorageService.getEmployees(),
-      employeeKpis: StorageService.getEmployeeKpis(),
       maintenance: StorageService.getMaintenanceRecords(),
       lostFound: StorageService.getLostAndFoundRecords(),
-      bopo: StorageService.getBopoRecords(),
-      administration: StorageService.getOutletAdministrations(),
-      cashierPerformance: StorageService.getCashierDailyPerformanceAll(),
-      cashierProducts: StorageService.getCashierMonthlyProductsAll(),
-      sectionSales: StorageService.getDailySectionSalesAll(),
       toiletAssets: StorageService.getToiletAssets(),
       toiletDamageHistory: StorageService.getToiletDamageHistory(),
       dailyQuotes: StorageService.getDailyQuotes(true),
@@ -286,7 +201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    setBackupStatus('Backup JSON lengkap seluruh menu berhasil diunduh.');
+    setBackupStatus('Backup JSON Card Inspection & Maintenance berhasil diunduh.');
   };
 
   const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -316,42 +231,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         parsed.users.forEach((u: any) => u?.id && StorageService.saveUser(u));
         importedCount += parsed.users.length;
       }
-      if (Array.isArray(parsed.sales) && parsed.sales.length > 0) {
-        StorageService.saveMergedSalesOverrides(parsed.sales);
-        importedCount += parsed.sales.length;
-      }
-      if (Array.isArray(parsed.baking)) {
-        parsed.baking.forEach((b: any) => b?.outletId && StorageService.saveBakingSale(b));
-        importedCount += parsed.baking.length;
-      }
       if (Array.isArray(parsed.inspections) && parsed.inspections.length > 0) {
         const current = StorageService.getInspections();
         StorageService.saveMergedInspectionsList([...current, ...parsed.inspections]);
         importedCount += parsed.inspections.length;
-      }
-      if (Array.isArray(parsed.occupancyEntries)) {
-        parsed.occupancyEntries.forEach((occ: any) => {
-          if (occ?.outletId && occ?.date && Array.isArray(occ?.data)) {
-            StorageService.saveOccupancyRecord(occ.outletId, occ.date, occ.data);
-            importedCount += 1;
-          }
-        });
-      }
-      if (Array.isArray(parsed.movies)) {
-        parsed.movies.forEach((m: any) => m?.id && StorageService.saveMovieHistory(m));
-        importedCount += parsed.movies.length;
-      }
-      if (Array.isArray(parsed.employees)) {
-        parsed.employees.forEach((emp: any) => emp?.id && StorageService.saveEmployee(emp));
-        importedCount += parsed.employees.length;
-      }
-      if (Array.isArray(parsed.employeeKpis) && parsed.employeeKpis.length > 0) {
-        const existingKpis = StorageService.getEmployeeKpis();
-        const kpiMap = new Map<string, any>();
-        existingKpis.forEach((k: any) => k?.id && kpiMap.set(k.id, k));
-        parsed.employeeKpis.forEach((k: any) => k?.id && kpiMap.set(k.id, k));
-        StorageService.saveEmployeeKpis(Array.from(kpiMap.values()));
-        importedCount += parsed.employeeKpis.length;
       }
       if (Array.isArray(parsed.maintenance)) {
         parsed.maintenance.forEach((m: any) => m?.outletId && StorageService.saveMaintenanceRecord(m));
@@ -360,34 +243,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (Array.isArray(parsed.lostFound)) {
         parsed.lostFound.forEach((lf: any) => lf?.id && StorageService.saveLostAndFoundRecord(lf));
         importedCount += parsed.lostFound.length;
-      }
-      if (Array.isArray(parsed.bopo)) {
-        parsed.bopo.forEach((b: any) => b?.outletId && StorageService.saveBopoRecord(b));
-        importedCount += parsed.bopo.length;
-      }
-      if (Array.isArray(parsed.administration)) {
-        parsed.administration.forEach(
-          (adm: any) => adm?.outletId && StorageService.saveOutletAdministrationRecord(adm)
-        );
-        importedCount += parsed.administration.length;
-      }
-      if (Array.isArray(parsed.cashierPerformance)) {
-        parsed.cashierPerformance.forEach(
-          (cp: any) => cp?.outletId && StorageService.saveCashierDailyPerformance(cp)
-        );
-        importedCount += parsed.cashierPerformance.length;
-      }
-      if (Array.isArray(parsed.cashierProducts)) {
-        parsed.cashierProducts.forEach(
-          (cp: any) => cp?.outletId && StorageService.saveCashierMonthlyProducts(cp)
-        );
-        importedCount += parsed.cashierProducts.length;
-      }
-      if (Array.isArray(parsed.sectionSales)) {
-        parsed.sectionSales.forEach(
-          (ss: any) => ss?.outletId && StorageService.saveDailySectionSales(ss)
-        );
-        importedCount += parsed.sectionSales.length;
       }
       if (Array.isArray(parsed.toiletAssets)) {
         parsed.toiletAssets.forEach((ta: any) => {
@@ -435,7 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div>
               <h3 className="font-extrabold text-base text-slate-900 flex items-center space-x-1.5">
-                <span>Pengaturan Sync Engine, Cloud DB & Mistral OCR</span>
+                <span>Pengaturan Sync Engine &amp; Cloud DB</span>
               </h3>
               <p className="text-xs text-slate-500">
                 Internal Server Sync Engine (Anti-Limit Egress) + Hybrid Offline-First & Cloud Backup
@@ -601,103 +456,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <pre className="overflow-x-auto max-h-40 whitespace-pre p-1 text-slate-300">
                   {SUPABASE_SQL_SCHEMA}
                 </pre>
-              </div>
-            )}
-          </div>
-
-          {/* Section 2: Mistral OCR & Vision Engine */}
-          <div className="space-y-3 p-4 rounded-2xl bg-cyan-50/60 border border-cyan-200">
-            <div className="flex items-center justify-between">
-              <span className="font-extrabold text-sm text-cyan-950 flex items-center space-x-2">
-                <Cpu className="w-4 h-4 text-cyan-700" />
-                <span>AI OCR Scanner Engine (Mistral OCR & Gemini Vision)</span>
-              </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-cyan-100 text-cyan-800 border border-cyan-300">
-                OCR &bull; Vision Multi-Model
-              </span>
-            </div>
-
-            <p className="text-[11px] text-cyan-900 leading-relaxed">
-              Mendukung ekstraksi otomatis struk POS kasir dan laporan rekapitulasi okupansi studio bioskop (Show 1-7, multi-film per studio split).
-            </p>
-
-            <div>
-              <label className="text-[10px] font-bold text-slate-600 uppercase block mb-1">
-                PILIH OCR ENGINE UTAMA
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOcrProvider('mistral')}
-                  className={`p-3 rounded-xl border text-left font-bold transition cursor-pointer ${
-                    ocrProvider === 'mistral'
-                      ? 'bg-cyan-100 border-cyan-500 text-cyan-950 shadow-xs ring-1 ring-cyan-400'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-cyan-900 flex items-center space-x-1">
-                      <Sparkles className="w-3.5 h-3.5 text-cyan-600" />
-                      <span>Mistral OCR API</span>
-                    </span>
-                    {ocrProvider === 'mistral' && <Check className="w-4 h-4 text-cyan-700" />}
-                  </div>
-                  <span className="text-[10px] text-slate-500 font-normal block mt-1">
-                    Model <code>mistral-ocr-latest</code> (PDF Multi-Slide) &amp; <code>pixtral</code>
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOcrProvider('gemini')}
-                  className={`p-3 rounded-xl border text-left font-bold transition cursor-pointer ${
-                    ocrProvider === 'gemini'
-                      ? 'bg-amber-100 border-amber-500 text-amber-950 shadow-xs ring-1 ring-amber-400'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-amber-900 flex items-center space-x-1">
-                      <Cpu className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Gemini Flash Multimodal</span>
-                    </span>
-                    {ocrProvider === 'gemini' && <Check className="w-4 h-4 text-amber-700" />}
-                  </div>
-                  <span className="text-[10px] text-slate-500 font-normal block mt-1">
-                    Pre-configured bawaan sistem
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-bold text-slate-600 uppercase block mb-1 flex items-center space-x-1">
-                <KeyRound className="w-3 h-3 text-cyan-700" />
-                <span>MISTRAL API KEY</span>
-              </label>
-              <input
-                type="password"
-                value={mistralKey}
-                onChange={(e) => setMistralKey(e.target.value)}
-                placeholder="Masukkan API Key Mistral AI..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 font-mono text-xs focus:ring-2 focus:ring-cyan-300 outline-hidden"
-              />
-            </div>
-
-            <div className="flex items-center space-x-2 pt-1">
-              <button
-                type="button"
-                onClick={handleTestMistral}
-                disabled={isTestingMistral}
-                className="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-800 text-white font-bold transition flex items-center space-x-1 cursor-pointer disabled:opacity-50"
-              >
-                <span>{isTestingMistral ? 'Memeriksa...' : 'Uji Koneksi Mistral API'}</span>
-              </button>
-            </div>
-
-            {mistralStatus && (
-              <div className="p-2 rounded-lg bg-white border border-cyan-300 text-cyan-950 font-semibold text-[11px]">
-                {mistralStatus}
               </div>
             )}
           </div>

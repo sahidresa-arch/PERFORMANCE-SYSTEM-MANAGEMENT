@@ -13,9 +13,6 @@ const PENDING_UPSERTS_KEY = 'cinema_xxi_universal_pending_upserts_v1';
 
 // Daftar key penting di localStorage yang dicadangkan otomatis ke IndexedDB
 export const VAULT_BACKUP_KEYS = [
-  'cinema_xxi_user_sales_overrides',
-  'cinema_xxi_recent_sales_v1',
-  'cinema_xxi_baking_sales',
   'cinema_xxi_recent_inspections_v2',
   'cinema_xxi_toilet_inspections',
   'cinema_xxi_toilet_assets',
@@ -23,19 +20,11 @@ export const VAULT_BACKUP_KEYS = [
   'cinema_xxi_outlets',
   'cinema_xxi_areas',
   'cinema_xxi_users_list',
-  'cinema_xxi_employees',
-  'cinema_xxi_employee_kpis',
   'cinema_xxi_maintenance_records',
   'cinema_xxi_lost_and_found',
-  'cinema_xxi_bopo_records',
-  'cinema_xxi_outlet_administration',
-  'cinema_xxi_cashier_performance_daily',
-  'cinema_xxi_cashier_monthly_products',
-  'cinema_xxi_daily_section_sales',
-  'cinema_xxi_movie_genres',
-  'cinema_xxi_movies_history',
   'cinema_xxi_daily_quotes',
-  'cinema_xxi_occupancy_manifest',
+  'cinema_xxi_iot_devices',
+  'cinema_xxi_iot_readings',
   'cinema_xxi_config',
   PENDING_UPSERTS_KEY,
 ] as const;
@@ -137,16 +126,6 @@ export async function snapshotLocalStorageToVault(): Promise<void> {
       const raw = localStorage.getItem(key);
       if (raw && raw !== '[]' && raw !== '{}' && raw !== 'null') {
         await idbPut(key, raw);
-      }
-    }
-    // Backup juga record okupansi per-outlet dari manifest jika ada
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith('cinema_xxi_occupancy_records_')) {
-        const val = localStorage.getItem(k);
-        if (val && val !== '[]') {
-          await idbPut(k, val);
-        }
       }
     }
   } catch {

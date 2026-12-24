@@ -3,27 +3,17 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-(window as any).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-};
 const origError = console.error;
 console.error = (...args: unknown[]) => {
   origError.apply(console, args);
-  const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
 };
 
 function clearDisposableLocalStorageCaches(includeSession = false) {
   const disposableKeys = [
-    'cinema_xxi_daily_sales',
     'cinema_xxi_user_inspections_overrides',
-    'cinema_xxi_recent_sales_v1',
     'cinema_xxi_recent_inspections_v2',
     'cinema_xxi_users_list',
     'cinema_xxi_sync_timestamps_v5',
-    'cinema_xxi_movies_history',
   ];
   for (const key of disposableKeys) {
     try {
@@ -31,26 +21,6 @@ function clearDisposableLocalStorageCaches(includeSession = false) {
     } catch {
       // ignore
     }
-  }
-  try {
-    const legacyOccKeys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (
-        k &&
-        k.startsWith('cinema_xxi_occupancy_') &&
-        !k.startsWith('cinema_xxi_occupancy_records_') &&
-        k !== 'cinema_xxi_occupancy_manifest' &&
-        !k.startsWith('cinema_xxi_occupancy_local_save_ts_')
-      ) {
-        legacyOccKeys.push(k);
-      }
-    }
-    for (const k of legacyOccKeys) {
-      localStorage.removeItem(k);
-    }
-  } catch {
-    // ignore
   }
   if (includeSession) {
     try {

@@ -24,15 +24,31 @@ const STORE_FILE = path.join(DATA_DIR, 'cinema_xxi_sync_store.json');
 
 interface SyncStoreData {
   cinema_sales: Record<string, any>;
-  cinema_occupancy: Record<string, any>;
   cinema_config: Record<string, any>;
 }
 
 const syncStore: SyncStoreData = {
   cinema_sales: {},
-  cinema_occupancy: {},
   cinema_config: {},
 };
+
+function isObsoleteSyncRowId(id: string): boolean {
+  if (!id) return false;
+  return (
+    id.startsWith('__SYSTEM_SYNC_DAILY_SALES') ||
+    id.startsWith('__SYSTEM_SYNC_BAKING') ||
+    id.startsWith('__SYSTEM_SYNC_SDM_') ||
+    id.startsWith('__SYSTEM_SYNC_DAILY_SECTION') ||
+    id.startsWith('__SYSTEM_SYNC_EMPLOYEES') ||
+    id.startsWith('__SYSTEM_SYNC_DELETED_EMPLOYEES') ||
+    id.startsWith('__SYSTEM_SYNC_EMPLOYEE_KPIS') ||
+    id.startsWith('__SYSTEM_SYNC_BOPO') ||
+    id.startsWith('__SYSTEM_SYNC_ADMINISTRATION') ||
+    id.startsWith('__SYSTEM_SYNC_WAREHOUSE') ||
+    id.startsWith('__SYSTEM_SYNC_FILM_GENRES') ||
+    id === '__SYSTEM_SYNC_OCCUPANCY__'
+  );
+}
 
 // Load persistent store from disk on startup
 function loadStoreFromDisk(): void {
@@ -45,10 +61,11 @@ function loadStoreFromDisk(): void {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         if (parsed.cinema_sales && typeof parsed.cinema_sales === 'object') {
-          syncStore.cinema_sales = parsed.cinema_sales;
-        }
-        if (parsed.cinema_occupancy && typeof parsed.cinema_occupancy === 'object') {
-          syncStore.cinema_occupancy = parsed.cinema_occupancy;
+          for (const [id, row] of Object.entries<any>(parsed.cinema_sales)) {
+            if (id && row && !isObsoleteSyncRowId(id)) {
+              syncStore.cinema_sales[id] = row;
+            }
+          }
         }
         if (parsed.cinema_config && typeof parsed.cinema_config === 'object') {
           syncStore.cinema_config = parsed.cinema_config;
@@ -82,25 +99,12 @@ loadStoreFromDisk();
 const MERGE_BY_ID_ROWS = new Set([
   '__SYSTEM_SYNC_INSPECTIONS__',
   '__SYSTEM_SYNC_INSPECTIONS_DELTA__',
-  '__SYSTEM_SYNC_BAKING_SALES__',
-  '__SYSTEM_SYNC_EMPLOYEES__',
-  '__SYSTEM_SYNC_EMPLOYEE_KPIS__',
-  '__SYSTEM_SYNC_SDM_PERFORMANCE__',
-  '__SYSTEM_SYNC_SDM_PRODUCTS__',
-  '__SYSTEM_SYNC_DAILY_SECTION__',
-  '__SYSTEM_SYNC_BOPO__',
   '__SYSTEM_SYNC_LOST_FOUND__',
   '__SYSTEM_SYNC_MAINTENANCE__',
   '__SYSTEM_SYNC_DAILY_QUOTES__',
   '__SYSTEM_SYNC_IOT_MONITORING__',
   '__SYSTEM_SYNC_TOILET_ASSETS__',
   '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
-]);
-
-const MERGE_BY_OUTLET_DATE_ROWS = new Set([
-  '__SYSTEM_SYNC_DAILY_SALES__',
-  '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
-  '__SYSTEM_SYNC_ADMINISTRATION__',
 ]);
 
 function isNewerOrEqualIso(nextIso: any, prevIso: any): boolean {
@@ -233,48 +237,6 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
     };
   }
 
-  if (MERGE_BY_OUTLET_DATE_ROWS.has(rowId)) {
-    const mergedMap = new Map<string, any>();
-    for (const item of existingRow.shows) {
-      if (item && item.outletId && item.date) {
-        mergedMap.set(`${item.outletId}_${item.date}`, item);
-      } else if (item && item.id) {
-        mergedMap.set(String(item.id), item);
-      }
-    }
-    for (const item of incomingRow.shows) {
-      if (item && item.outletId && item.date) {
-        const key = `${item.outletId}_${item.date}`;
-        const prev = mergedMap.get(key);
-        if (!prev) {
-          mergedMap.set(key, item);
-        } else if (isNewerOrEqualIso(item.updatedAt, prev.updatedAt)) {
-          mergedMap.set(key, item);
-        }
-      } else if (item && item.id) {
-        mergedMap.set(String(item.id), item);
-      }
-    }
-    let finalShows = Array.from(mergedMap.values());
-    if (rowId.endsWith('_DELTA__')) {
-      finalShows.sort((a, b) => {
-        const dA = String(a?.date || '');
-        const dB = String(b?.date || '');
-        if (dA !== dB) return dA < dB ? -1 : 1;
-        return String(a?.updatedAt || '').localeCompare(String(b?.updatedAt || ''));
-      });
-      if (finalShows.length > 90) {
-        finalShows = finalShows.slice(-90);
-      }
-    }
-    return {
-      ...existingRow,
-      ...incomingRow,
-      updated_at: bestUpdatedAt,
-      shows: finalShows,
-    };
-  }
-
   return {
     ...incomingRow,
     updated_at: bestUpdatedAt,
@@ -331,6 +293,7 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
       for (const incRow of rows) {
         if (!incRow || !incRow.id) continue;
         const id = String(incRow.id);
+        if (isObsoleteSyncRowId(id)) continue;
         const existing = syncStore.cinema_sales[id];
         if (!existing) {
           syncStore.cinema_sales[id] = incRow;
@@ -361,9 +324,7 @@ async function pullSalesLikeFromLiveWorkers(prefixPattern: string): Promise<void
 
 async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
   const now = Date.now();
-  const hasCachedData =
-    Object.keys(syncStore.cinema_sales).length > 0 ||
-    Object.keys(syncStore.cinema_occupancy).length > 0;
+  const hasCachedData = Object.keys(syncStore.cinema_sales).length > 0;
   const bridgeCooldownMs = hasCachedData ? 600000 : 180000;
   if (isLiveBridgePulling || (!force && now - lastLiveBridgePullAt < bridgeCooldownMs)) {
     return;
@@ -379,31 +340,17 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
         continue;
       }
       try {
-        const [salesResp, occResp] = await Promise.all([
-          fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ table: 'cinema_sales', columns: '*' }),
-            signal: AbortSignal.timeout(15000),
-          }),
-          fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ table: 'cinema_occupancy', columns: '*' }),
-            signal: AbortSignal.timeout(15000),
-          }),
-        ]);
+        const salesResp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ table: 'cinema_sales', columns: '*' }),
+          signal: AbortSignal.timeout(15000),
+        });
 
         const salesCt = salesResp.headers.get('content-type') || '';
-        const occCt = occResp.headers.get('content-type') || '';
-        if (
-          salesResp.status === 429 ||
-          occResp.status === 429 ||
-          !salesCt.includes('application/json') ||
-          !occCt.includes('application/json')
-        ) {
+        if (salesResp.status === 429 || !salesCt.includes('application/json')) {
           workerEndpointBackoffUntil.set(endpoint, Date.now() + 30 * 60 * 1000);
-        } else if (salesResp.status >= 500 || occResp.status >= 500) {
+        } else if (salesResp.status >= 500) {
           workerEndpointBackoffUntil.set(endpoint, Date.now() + 60000);
         }
 
@@ -413,6 +360,7 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
           for (const incRow of rows) {
             if (!incRow || !incRow.id) continue;
             const id = String(incRow.id);
+            if (isObsoleteSyncRowId(id)) continue;
             const existing = syncStore.cinema_sales[id];
             if (!existing) {
               syncStore.cinema_sales[id] = incRow;
@@ -442,7 +390,7 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
               }
             }
           }
-          // Cross-merge DELTA into Master so no show or daily sale in DELTA is ever missing in Master
+          // Cross-merge DELTA into Master so no show in DELTA is ever missing in Master
           const deltaInsp = syncStore.cinema_sales['__SYSTEM_SYNC_INSPECTIONS_DELTA__'];
           const masterInsp = syncStore.cinema_sales['__SYSTEM_SYNC_INSPECTIONS__'];
           if (deltaInsp && Array.isArray(deltaInsp.shows) && deltaInsp.shows.length > 0 && masterInsp) {
@@ -459,53 +407,9 @@ async function hydrateStoreFromLiveWorkers(force = false): Promise<void> {
               changed = true;
             }
           }
-
-          const deltaSales = syncStore.cinema_sales['__SYSTEM_SYNC_DAILY_SALES_DELTA__'];
-          const masterSales = syncStore.cinema_sales['__SYSTEM_SYNC_DAILY_SALES__'];
-          if (deltaSales && Array.isArray(deltaSales.shows) && deltaSales.shows.length > 0 && masterSales) {
-            const prevSalesTs = masterSales.updated_at;
-            const prevSalesLen = Array.isArray(masterSales.shows) ? masterSales.shows.length : 0;
-            syncStore.cinema_sales['__SYSTEM_SYNC_DAILY_SALES__'] = smartMergeSalesRow(masterSales, {
-              ...masterSales,
-              id: '__SYSTEM_SYNC_DAILY_SALES__',
-              shows: deltaSales.shows,
-              updated_at: isNewerOrEqualIso(deltaSales.updated_at, masterSales.updated_at)
-                ? deltaSales.updated_at
-                : masterSales.updated_at,
-            });
-            const nextMasterSales = syncStore.cinema_sales['__SYSTEM_SYNC_DAILY_SALES__'];
-            if (
-              (nextMasterSales?.shows?.length || 0) !== prevSalesLen ||
-              nextMasterSales?.updated_at !== prevSalesTs
-            ) {
-              changed = true;
-            }
-          }
         }
 
-        if (occResp.ok) {
-          const occJson: any = await occResp.json();
-          const occRows = Array.isArray(occJson?.data) ? occJson.data : [];
-          for (const incRow of occRows) {
-            if (!incRow || !incRow.id) continue;
-            const incHasRows = Array.isArray(incRow.rows) && incRow.rows.length > 0;
-            if (!incHasRows) continue;
-            const id = String(incRow.id);
-            const existing = syncStore.cinema_occupancy[id];
-            const existingHasRows = existing && Array.isArray(existing.rows) && existing.rows.length > 0;
-            if (!existing || !existingHasRows) {
-              syncStore.cinema_occupancy[id] = incRow;
-              changed = true;
-            } else if (
-              existing.updated_at !== incRow.updated_at &&
-              isNewerOrEqualIso(incRow.updated_at, existing.updated_at)
-            ) {
-              syncStore.cinema_occupancy[id] = incRow;
-              changed = true;
-            }
-          }
-        }
-        if (salesResp.ok || occResp.ok) {
+        if (salesResp.ok) {
           break;
         }
       } catch {
@@ -606,9 +510,7 @@ async function pullSpecificSalesRowsFromLiveWorkers(rowIds: string[]): Promise<{
   return { rows: mergedRows, workerHits, changed };
 }
 
-const hasInitialDiskStore =
-  Object.keys(syncStore.cinema_sales).length > 0 ||
-  Object.keys(syncStore.cinema_occupancy).length > 0;
+const hasInitialDiskStore = Object.keys(syncStore.cinema_sales).length > 0;
 if (!hasInitialDiskStore) {
   hydrateStoreFromLiveWorkers(true).catch(() => {});
 }
@@ -638,142 +540,8 @@ async function startServer() {
       engine: 'Internal Server Sync Engine + Hybrid Offline-First',
       connectedDevices: sseClients.size,
       salesKeys: Object.keys(syncStore.cinema_sales).length,
-      occupancyKeys: Object.keys(syncStore.cinema_occupancy).length,
       timestamp: new Date().toISOString(),
     });
-  });
-
-  // 1b. Runtime Google Maps Platform config endpoint
-  app.get('/api/maps-config', (_req, res) => {
-    res.json({
-      apiKey: process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '',
-    });
-  });
-
-  // 1c. Server-side Places API (New) proxy for rich Google Maps Place card + reviews + photo
-  app.get('/api/maps-place', async (req, res) => {
-    const query = String(req.query.q || '').trim();
-    const apiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
-    if (!query) {
-      res.status(400).json({ error: 'Missing query parameter q' });
-      return;
-    }
-    if (!apiKey) {
-      res.status(503).json({ error: 'Maps API key not configured' });
-      return;
-    }
-    try {
-      const upstream = await fetch('https://places.googleapis.com/v1/places:searchText', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': apiKey,
-          'X-Goog-FieldMask': [
-            'places.id',
-            'places.displayName',
-            'places.formattedAddress',
-            'places.location',
-            'places.rating',
-            'places.userRatingCount',
-            'places.googleMapsUri',
-            'places.websiteUri',
-            'places.nationalPhoneNumber',
-            'places.primaryTypeDisplayName',
-            'places.regularOpeningHours',
-            'places.photos',
-            'places.reviews',
-          ].join(','),
-        },
-        body: JSON.stringify({
-          textQuery: query,
-          languageCode: 'id',
-          regionCode: 'ID',
-          pageSize: 1,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-
-      const payload: any = await upstream.json();
-      if (!upstream.ok) {
-        const errStatus = payload?.error?.status || '';
-        res.status(upstream.status).json({
-          error: payload?.error?.message || 'Places API request failed',
-          status: errStatus,
-          quotaExceeded: upstream.status === 429 || errStatus === 'RESOURCE_EXHAUSTED',
-        });
-        return;
-      }
-
-      const p = payload?.places?.[0];
-      if (!p) {
-        res.json({ place: null });
-        return;
-      }
-
-      const photoName = p.photos?.[0]?.name || null;
-      const reviews = Array.isArray(p.reviews)
-        ? p.reviews.map((r: any) => ({
-            authorName: r?.authorAttribution?.displayName || 'Pengguna Google',
-            authorPhotoUrl: r?.authorAttribution?.photoUri || undefined,
-            authorUri: r?.authorAttribution?.uri || undefined,
-            rating: typeof r?.rating === 'number' ? r.rating : 0,
-            relativeTime: r?.relativePublishTimeDescription || '',
-            text: r?.text?.text || r?.originalText?.text || '',
-          }))
-        : [];
-
-      res.json({
-        place: {
-          id: p.id,
-          displayName: p.displayName?.text || query,
-          formattedAddress: p.formattedAddress || '',
-          location: p.location
-            ? { lat: Number(p.location.latitude), lng: Number(p.location.longitude) }
-            : null,
-          rating: typeof p.rating === 'number' ? p.rating : undefined,
-          userRatingCount: typeof p.userRatingCount === 'number' ? p.userRatingCount : undefined,
-          googleMapsURI: p.googleMapsUri || undefined,
-          websiteURI: p.websiteUri || undefined,
-          nationalPhoneNumber: p.nationalPhoneNumber || undefined,
-          primaryTypeDisplayName: p.primaryTypeDisplayName?.text || undefined,
-          weekdayDescriptions: Array.isArray(p.regularOpeningHours?.weekdayDescriptions)
-            ? p.regularOpeningHours.weekdayDescriptions
-            : undefined,
-          openNow:
-            typeof p.regularOpeningHours?.openNow === 'boolean'
-              ? p.regularOpeningHours.openNow
-              : undefined,
-          photoUrl: photoName ? `/api/maps-place-photo?name=${encodeURIComponent(photoName)}` : undefined,
-          reviews,
-        },
-      });
-    } catch (err: any) {
-      res.status(502).json({ error: err?.message || 'Failed to query Places API' });
-    }
-  });
-
-  app.get('/api/maps-place-photo', async (req, res) => {
-    const name = String(req.query.name || '').trim();
-    const apiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
-    if (!name || !name.startsWith('places/') || !apiKey) {
-      res.status(400).end();
-      return;
-    }
-    try {
-      const mediaUrl = `https://places.googleapis.com/v1/${name}/media?maxWidthPx=800&key=${encodeURIComponent(apiKey)}`;
-      const upstream = await fetch(mediaUrl, { signal: AbortSignal.timeout(8000) });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
-      }
-      const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.send(buf);
-    } catch {
-      res.status(502).end();
-    }
   });
 
   // 2. Real-Time SSE Stream Endpoint for Instant Device-to-Device Sync (< 50ms)
@@ -819,14 +587,22 @@ async function startServer() {
         return;
       }
 
-      const targetTable =
-        table === 'cinema_occupancy'
-          ? syncStore.cinema_occupancy
-          : table === 'cinema_config'
-          ? syncStore.cinema_config
-          : syncStore.cinema_sales;
+      if (table !== 'cinema_sales' && table !== 'cinema_config') {
+        res.json({ data: [], error: null });
+        return;
+      }
 
-      const list = Array.isArray(records) ? records : [records];
+      const targetTable =
+        table === 'cinema_config' ? syncStore.cinema_config : syncStore.cinema_sales;
+
+      const list = (Array.isArray(records) ? records : [records]).filter(
+        (it: any) => it && it.id && (table !== 'cinema_sales' || !isObsoleteSyncRowId(String(it.id)))
+      );
+      if (list.length === 0) {
+        res.json({ data: [], error: null });
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const updatedRows: any[] = [];
       const responseMeta: any[] = [];
@@ -841,8 +617,7 @@ async function startServer() {
           seedMode &&
           existing &&
           table === 'cinema_sales' &&
-          !MERGE_BY_ID_ROWS.has(id) &&
-          !MERGE_BY_OUTLET_DATE_ROWS.has(id)
+          !MERGE_BY_ID_ROWS.has(id)
         ) {
           continue;
         }
@@ -877,32 +652,6 @@ async function startServer() {
               });
               updatedRows.push(targetTable[masterId]);
             }
-          } else if (id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__' && Array.isArray(normalized.shows)) {
-            const masterId = '__SYSTEM_SYNC_DAILY_SALES__';
-            const existingMaster = targetTable[masterId] || {
-              id: masterId,
-              outlet_id: '__SYSTEM_SYNC__',
-              date: '2026-01-01',
-              shows: [],
-              updated_at: normalized.updated_at,
-            };
-            targetTable[masterId] = smartMergeSalesRow(existingMaster, {
-              ...existingMaster,
-              id: masterId,
-              shows: normalized.shows,
-              updated_at: normalized.updated_at,
-            });
-            updatedRows.push(targetTable[masterId]);
-          }
-        } else if (table === 'cinema_occupancy') {
-          const incHasRows = Array.isArray(normalized.rows) && normalized.rows.length > 0;
-          const existingHasRows = existing && Array.isArray(existing.rows) && existing.rows.length > 0;
-          if (!incHasRows && existingHasRows) {
-            targetTable[id] = existing;
-          } else if (incHasRows) {
-            targetTable[id] = normalized;
-          } else {
-            continue;
           }
         } else {
           targetTable[id] = normalized;
@@ -911,18 +660,14 @@ async function startServer() {
         if (!savedRow) continue;
         updatedRows.push(savedRow);
         responseMeta.push(
-          returnFull || table === 'cinema_occupancy'
+          returnFull
             ? savedRow
             : {
                 id: savedRow.id,
                 outlet_id: savedRow.outlet_id,
                 date: savedRow.date,
                 updated_at: savedRow.updated_at,
-                count: Array.isArray(savedRow.shows)
-                  ? savedRow.shows.length
-                  : Array.isArray(savedRow.rows)
-                  ? savedRow.rows.length
-                  : 1,
+                count: Array.isArray(savedRow.shows) ? savedRow.shows.length : 1,
               }
         );
       }
@@ -945,7 +690,6 @@ async function startServer() {
           updated_at: row.updated_at,
           outlet_id: row.outlet_id,
           date: row.date,
-          rows: table === 'cinema_occupancy' ? row.rows : undefined,
           shows: includeShowsPayload ? row.shows : undefined,
           clientId: clientId || null,
         });
@@ -1017,6 +761,14 @@ async function startServer() {
   app.post('/api/sync/query', async (req, res) => {
     try {
       const { table, columns, eqFilters, inFilter, likeFilter, singleMode, headOnly } = req.body || {};
+      if (table !== 'cinema_sales' && table !== 'cinema_config') {
+        res.json(
+          headOnly
+            ? { data: null, count: 0, error: null }
+            : { data: singleMode === 'maybeSingle' ? null : [], error: null }
+        );
+        return;
+      }
       if (Object.keys(syncStore.cinema_sales).length === 0) {
         await hydrateStoreFromLiveWorkers(false);
       } else if (
@@ -1034,13 +786,11 @@ async function startServer() {
         hydrateStoreFromLiveWorkers(false).catch(() => {});
       }
       const targetTable =
-        table === 'cinema_occupancy'
-          ? syncStore.cinema_occupancy
-          : table === 'cinema_config'
-          ? syncStore.cinema_config
-          : syncStore.cinema_sales;
+        table === 'cinema_config' ? syncStore.cinema_config : syncStore.cinema_sales;
 
-      let rows = Object.values(targetTable);
+      let rows = Object.values(targetTable).filter(
+        (r: any) => r && (table !== 'cinema_sales' || !isObsoleteSyncRowId(String(r.id || '')))
+      );
 
       if (Array.isArray(eqFilters)) {
         for (const f of eqFilters) {

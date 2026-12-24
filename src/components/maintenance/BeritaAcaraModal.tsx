@@ -14,13 +14,18 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import {
-  Employee,
   MaintenanceCategory,
   MaintenanceMonthEntry,
   Outlet,
 } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { INITIAL_OUTLETS } from '../../lib/constants';
+
+interface ManagerCandidate {
+  id: string;
+  name: string;
+  jabatan: string;
+}
 
 export type BeritaAcaraMode = 'kursi_studio' | 'karpet' | 'gabungan';
 
@@ -140,41 +145,24 @@ function detectCity(address: string, outletName: string): string {
   return 'Bogor';
 }
 
-function findOutletManagers(outlet: Outlet, allEmployees: Employee[]): Employee[] {
+function findOutletManagers(outlet: Outlet): ManagerCandidate[] {
   const baseOutletId = outlet.id
     .replace(/^premiere-/, '')
     .replace(/^hs-/, '');
 
-  const isManagerRole = (jabatan: string) => {
-    const j = (jabatan || '').toLowerCase();
-    return (
-      j.includes('cinema manager') ||
-      j.includes('assistant manager') ||
-      j.includes('ass. manager') ||
-      j.includes('asst. manager') ||
-      j.includes('manager')
-    );
-  };
-
-  const activeOutletEmployees = allEmployees.filter(
-    (emp) =>
-      (emp.outletId === outlet.id || emp.outletId === baseOutletId) &&
-      emp.statusKerja !== 'Resign' &&
-      emp.statusKerja !== 'Terminate'
-  );
-
-  const managers = activeOutletEmployees.filter((emp) => isManagerRole(emp.jabatan));
-
-  // Prioritize Cinema Manager before Assistant Manager
-  return managers.sort((a, b) => {
-    const score = (jab: string) => {
-      const lower = (jab || '').toLowerCase();
-      if (lower.includes('cinema manager') && !lower.includes('assistant')) return 0;
-      if (lower.includes('assistant') || lower.includes('ass.')) return 1;
-      return 2;
-    };
-    return score(a.jabatan) - score(b.jabatan);
-  });
+  const users = StorageService.getUsersList();
+  return users
+    .filter(
+      (u) =>
+        u.isActive !== false &&
+        u.role === 'manager' &&
+        (u.outletId === outlet.id || u.outletId === baseOutletId)
+    )
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      jabatan: 'Cinema Manager',
+    }));
 }
 
 export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
@@ -238,8 +226,7 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
     (category === 'kursi_studio' ? computedStatus : emptyStatusFallback);
 
   const candidateManagers = useMemo(() => {
-    const all = StorageService.getEmployees();
-    return findOutletManagers(outlet, all);
+    return findOutletManagers(outlet);
   }, [outlet]);
 
   // Initialize state every time modal opens
@@ -1176,13 +1163,13 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
             <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2.5">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-800 uppercase tracking-wide">
                 <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
-                Data Manager Pengaju (Data Karyawan)
+                Data Manager Pengaju
               </span>
 
               {candidateManagers.length > 0 && (
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Pilih Manager dari Database Karyawan
+                    Pilih Manager Outlet
                   </label>
                   <select
                     value={selectedManagerId}

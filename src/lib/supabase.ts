@@ -9,14 +9,7 @@ import {
 import {
   Area,
   Outlet,
-  DailySalesRecord,
-  BakingSaleRecord,
   ToiletInspectionRecord,
-  Employee,
-  EmployeeKpiRecord,
-  CashierDailyPerformanceRecord,
-  CashierMonthlyProductRecord,
-  DailySectionSalesRecord,
   ToiletDamageHistoryRecord,
 } from '../types';
 import { resolveMigratedOutletId } from './data/aparExtraOutlets';
@@ -34,11 +27,11 @@ let currentClientKey = '';
  * SQL Schema DDL untuk pembuatan tabel di Supabase Dashboard
  */
 export const SUPABASE_SQL_SCHEMA = `-- ===================================================
--- CINEMA XXI EXECUTIVE SUITE - SUPABASE DATABASE DDL
+-- CINEMA XXI CARD INSPECTION & MAINTENANCE - SUPABASE DDL
 -- Jalankan skrip ini di SQL Editor pada Supabase Dashboard
 -- ===================================================
 
--- 1. Tabel Sales Harian POS Kasir (Show 1 - 5)
+-- 1. Tabel Container Sync Global (__SYSTEM_SYNC_* & __INSP_DATE_*)
 CREATE TABLE IF NOT EXISTS public.cinema_sales (
     id TEXT PRIMARY KEY,
     outlet_id TEXT NOT NULL,
@@ -48,28 +41,7 @@ CREATE TABLE IF NOT EXISTS public.cinema_sales (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 2. Tabel Rekap Okupansi Studio & Show (Show 1 - 7)
-CREATE TABLE IF NOT EXISTS public.cinema_occupancy (
-    id TEXT PRIMARY KEY, -- Format: {outlet_id}_{date}
-    outlet_id TEXT NOT NULL,
-    date DATE NOT NULL,
-    rows JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
--- 3. Tabel Penjualan Baking XXI
-CREATE TABLE IF NOT EXISTS public.cinema_baking (
-    id TEXT PRIMARY KEY,
-    outlet_id TEXT NOT NULL,
-    date DATE NOT NULL,
-    target_baking NUMERIC DEFAULT 0,
-    achieve_baking NUMERIC DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
--- 4. Tabel Card Inspection Toilet (Happy Room Care)
+-- 2. Tabel Card Inspection Toilet (Happy Room Care)
 CREATE TABLE IF NOT EXISTS public.cinema_inspections (
     id TEXT PRIMARY KEY,
     outlet_id TEXT NOT NULL,
@@ -85,96 +57,30 @@ CREATE TABLE IF NOT EXISTS public.cinema_inspections (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 5. Tabel HC Area - Data Karyawan (cinema_employees)
-CREATE TABLE IF NOT EXISTS public.cinema_employees (
-    id TEXT PRIMARY KEY,
-    nik TEXT NOT NULL,
-    name TEXT NOT NULL,
-    jabatan TEXT NOT NULL,
-    divisi TEXT NOT NULL,
-    outlet_id TEXT NOT NULL,
-    gender TEXT DEFAULT 'L',
-    tanggal_lahir TEXT DEFAULT '-',
-    status_kerja TEXT DEFAULT 'Kontrak',
-    tanggal_kontrak TEXT DEFAULT '2026-01-01',
-    habis_kontrak TEXT DEFAULT '-',
-    phone TEXT DEFAULT '-',
-    photo_url TEXT DEFAULT '',
-    is_deleted BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
--- 6. Tabel HC Area - Penilaian KPI Karyawan (cinema_employee_kpis)
-CREATE TABLE IF NOT EXISTS public.cinema_employee_kpis (
-    id TEXT PRIMARY KEY,
-    employee_id TEXT NOT NULL,
-    month TEXT NOT NULL,
-    score NUMERIC DEFAULT 0,
-    notes TEXT DEFAULT '',
-    graded_by TEXT DEFAULT '',
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
--- 7. Indeks performa pencarian query
+-- 3. Indeks performa pencarian query
 CREATE INDEX IF NOT EXISTS idx_cinema_sales_outlet_date ON public.cinema_sales(outlet_id, date);
-CREATE INDEX IF NOT EXISTS idx_cinema_occupancy_outlet_date ON public.cinema_occupancy(outlet_id, date);
 CREATE INDEX IF NOT EXISTS idx_cinema_inspections_outlet_date ON public.cinema_inspections(outlet_id, date);
-CREATE INDEX IF NOT EXISTS idx_cinema_employees_outlet ON public.cinema_employees(outlet_id);
-CREATE INDEX IF NOT EXISTS idx_cinema_employees_nik ON public.cinema_employees(nik);
-CREATE INDEX IF NOT EXISTS idx_cinema_employee_kpis_emp_month ON public.cinema_employee_kpis(employee_id, month);
 
--- 8. Aktifkan Row Level Security (RLS) dengan Policy Akses Anon & Authenticated
+-- 4. Aktifkan Row Level Security (RLS) dengan Policy Akses Anon & Authenticated
 ALTER TABLE public.cinema_sales ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.cinema_occupancy ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.cinema_baking ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cinema_inspections ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.cinema_employees ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.cinema_employee_kpis ENABLE ROW LEVEL SECURITY;
 
--- Pastikan role anon & authenticated memiliki hak akses SELECT/INSERT/UPDATE/DELETE ke tabel asli
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
 
--- Policy SELECT eksplisit agar Realtime postgres_changes & user outlet dapat membaca datanya sendiri
 DROP POLICY IF EXISTS "Allow outlet select on cinema_sales" ON public.cinema_sales;
 CREATE POLICY "Allow outlet select on cinema_sales" ON public.cinema_sales FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_sales" ON public.cinema_sales;
 CREATE POLICY "Allow anon all on cinema_sales" ON public.cinema_sales FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow outlet select on cinema_occupancy" ON public.cinema_occupancy;
-CREATE POLICY "Allow outlet select on cinema_occupancy" ON public.cinema_occupancy FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "Allow anon all on cinema_occupancy" ON public.cinema_occupancy;
-CREATE POLICY "Allow anon all on cinema_occupancy" ON public.cinema_occupancy FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow outlet select on cinema_baking" ON public.cinema_baking;
-CREATE POLICY "Allow outlet select on cinema_baking" ON public.cinema_baking FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "Allow anon all on cinema_baking" ON public.cinema_baking;
-CREATE POLICY "Allow anon all on cinema_baking" ON public.cinema_baking FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow outlet select on cinema_inspections" ON public.cinema_inspections;
 CREATE POLICY "Allow outlet select on cinema_inspections" ON public.cinema_inspections FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "Allow anon all on cinema_inspections" ON public.cinema_inspections;
 CREATE POLICY "Allow anon all on cinema_inspections" ON public.cinema_inspections FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
-DROP POLICY IF EXISTS "Allow outlet select on cinema_employees" ON public.cinema_employees;
-CREATE POLICY "Allow outlet select on cinema_employees" ON public.cinema_employees FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "Allow anon all on cinema_employees" ON public.cinema_employees;
-CREATE POLICY "Allow anon all on cinema_employees" ON public.cinema_employees FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow outlet select on cinema_employee_kpis" ON public.cinema_employee_kpis;
-CREATE POLICY "Allow outlet select on cinema_employee_kpis" ON public.cinema_employee_kpis FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "Allow anon all on cinema_employee_kpis" ON public.cinema_employee_kpis;
-CREATE POLICY "Allow anon all on cinema_employee_kpis" ON public.cinema_employee_kpis FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
-
--- 9. Aktifkan REPLICA IDENTITY FULL & Supabase Realtime Publication pada Tabel Asli (bukan VIEW)
+-- 5. Aktifkan REPLICA IDENTITY FULL & Supabase Realtime Publication
 ALTER TABLE public.cinema_sales REPLICA IDENTITY FULL;
-ALTER TABLE public.cinema_occupancy REPLICA IDENTITY FULL;
-ALTER TABLE public.cinema_baking REPLICA IDENTITY FULL;
 ALTER TABLE public.cinema_inspections REPLICA IDENTITY FULL;
-ALTER TABLE public.cinema_employees REPLICA IDENTITY FULL;
-ALTER TABLE public.cinema_employee_kpis REPLICA IDENTITY FULL;
 
 DO $$
 DECLARE
@@ -185,11 +91,7 @@ BEGIN
   END IF;
   FOREACH tbl IN ARRAY ARRAY[
     'cinema_sales',
-    'cinema_occupancy',
-    'cinema_baking',
-    'cinema_inspections',
-    'cinema_employees',
-    'cinema_employee_kpis'
+    'cinema_inspections'
   ]
   LOOP
     IF NOT EXISTS (
@@ -469,6 +371,17 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
   return newer;
 }
 
+function getFallbackWorkerOrigin(): string | null {
+  const currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
+  const now = Date.now();
+  for (const origin of LIVE_WORKER_ORIGINS) {
+    if (origin && origin !== currentOrigin && now >= (workerEndpointBackoffUntil.get(origin) || 0)) {
+      return origin;
+    }
+  }
+  return null;
+}
+
 async function callInternalSyncQuery(payload: any): Promise<any> {
   if (isWorkerRateLimited()) {
     return null;
@@ -484,6 +397,16 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
         signal: AbortSignal.timeout(15000),
       });
       const contentType = resp.headers.get('content-type') || '';
+      if (resp.status >= 500) {
+        if (url.startsWith('http')) {
+          try {
+            workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
+          } catch {
+            // ignore
+          }
+        }
+        return null;
+      }
       if (resp.status === 429 || (url.startsWith('http') && !contentType.includes('application/json'))) {
         const origin = url.startsWith('http')
           ? new URL(url).origin
@@ -492,13 +415,6 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
           : undefined;
         markWorkerRateLimited(origin);
         return null;
-      }
-      if (resp.status >= 500 && url.startsWith('http')) {
-        try {
-          workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
-        } catch {
-          // ignore
-        }
       }
       if (resp.ok && contentType.includes('application/json')) {
         clearWorkerRateLimit();
@@ -512,13 +428,11 @@ async function callInternalSyncQuery(payload: any): Promise<any> {
 
   if (endpoints.length === 1) {
     const primaryRes = await fetchOne(endpoints[0]);
-    if (
-      !primaryRes &&
-      typeof window !== 'undefined' &&
-      window.location?.origin !== LIVE_WORKER_ORIGINS[0] &&
-      Date.now() >= (workerEndpointBackoffUntil.get(LIVE_WORKER_ORIGINS[0]) || 0)
-    ) {
-      return fetchOne(`${LIVE_WORKER_ORIGINS[0]}/api/sync/query`);
+    if (!primaryRes) {
+      const fallbackOrigin = getFallbackWorkerOrigin();
+      if (fallbackOrigin) {
+        return fetchOne(`${fallbackOrigin}/api/sync/query`);
+      }
     }
     return primaryRes;
   }
@@ -580,6 +494,16 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
       );
       const resp = await Promise.race([fetchPromise, timeoutPromise]);
       const contentType = resp ? resp.headers.get('content-type') || '' : '';
+      if (resp && resp.status >= 500) {
+        if (url.startsWith('http')) {
+          try {
+            workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
+          } catch {
+            // ignore
+          }
+        }
+        return { ok: false, data: null };
+      }
       if (resp && (resp.status === 429 || (url.startsWith('http') && !contentType.includes('application/json')))) {
         const origin = url.startsWith('http')
           ? new URL(url).origin
@@ -588,13 +512,6 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
           : undefined;
         markWorkerRateLimited(origin);
         return { ok: false, data: null };
-      }
-      if (resp && resp.status >= 500 && url.startsWith('http')) {
-        try {
-          workerEndpointBackoffUntil.set(new URL(url).origin, Date.now() + 60000);
-        } catch {
-          // ignore
-        }
       }
       if (resp && resp.ok && contentType.includes('application/json')) {
         clearWorkerRateLimit();
@@ -620,17 +537,13 @@ async function sendInternalSyncUpsertDirect(payload: any): Promise<{ ok: boolean
     }
   }
 
-  if (
-    !primaryOk &&
-    endpoints.length === 1 &&
-    !payload?.seedMode &&
-    typeof window !== 'undefined' &&
-    window.location?.origin !== LIVE_WORKER_ORIGINS[0] &&
-    Date.now() >= (workerEndpointBackoffUntil.get(LIVE_WORKER_ORIGINS[0]) || 0)
-  ) {
-    const fallbackRes = await postOne(`${LIVE_WORKER_ORIGINS[0]}/api/sync/upsert`);
-    if (fallbackRes.ok) {
-      return fallbackRes;
+  if (!primaryOk && endpoints.length === 1 && !payload?.seedMode) {
+    const fallbackOrigin = getFallbackWorkerOrigin();
+    if (fallbackOrigin) {
+      const fallbackRes = await postOne(`${fallbackOrigin}/api/sync/upsert`);
+      if (fallbackRes.ok) {
+        return fallbackRes;
+      }
     }
   }
 
@@ -807,30 +720,8 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
       return { data: null, error: null, count };
     }
 
-    // Filter out corrupted empty cinema_occupancy rows from Supabase so they never overwrite valid studio data
-    const filterValidOccupancy = (input: any): any => {
-      if (table !== 'cinema_occupancy' || !input) return input;
-      if (Array.isArray(input)) {
-        return input.filter(
-          (r) =>
-            r &&
-            Array.isArray(r.rows) &&
-            r.rows.length > 0 &&
-            !/^20(0\d|1\d)-/.test(String(r.date || ''))
-        );
-      }
-      if (typeof input === 'object') {
-        return Array.isArray(input.rows) &&
-          input.rows.length > 0 &&
-          !/^20(0\d|1\d)-/.test(String(input.date || ''))
-          ? input
-          : null;
-      }
-      return input;
-    };
-
-    const validSupaData = filterValidOccupancy(supaRes?.data);
-    const validIntData = filterValidOccupancy(internalRes?.data);
+    const validSupaData = supaRes?.data;
+    const validIntData = internalRes?.data;
 
     // Cache full rows from Supabase into Internal Server so Internal Server always stays warm
     if (
@@ -935,26 +826,6 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           const incomingList = (Array.isArray(records) ? records : [records]).filter(Boolean);
           if (incomingList.length === 0) return { data: null, error: null, cloudSynced: false, billingRestricted: false };
 
-          if (table === 'cinema_occupancy') {
-            const validOccList = incomingList
-              .filter((r) => r && r.id && Array.isArray(r.rows) && r.rows.length > 0)
-              .map((r) => ({
-                id: r.id,
-                outlet_id: r.outlet_id,
-                date: r.date,
-                rows: r.rows,
-                updated_at: r.updated_at || new Date().toISOString(),
-              }));
-            if (validOccList.length === 0) return { data: null, error: null, cloudSynced: false, billingRestricted: false };
-            const payload = Array.isArray(records) ? validOccList : validOccList[0];
-            const res = await rawSupabase.from(table).upsert(payload, options);
-            const billingErr = isQuotaOrBillingError(res?.error);
-            if (billingErr) {
-              markSupabaseBillingRestricted();
-            }
-            return { ...res, cloudSynced: !res?.error, billingRestricted: billingErr };
-          }
-
           if (table === 'cinema_sales') {
             const syncIds = incomingList
               .filter(
@@ -986,9 +857,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
                   return { data: null, error: fetchErr, cloudSynced: false, billingRestricted: true };
                 }
                 listToSave = listToSave.filter(
-                  (r) =>
-                    r?.id !== '__SYSTEM_SYNC_INSPECTIONS__' &&
-                    r?.id !== '__SYSTEM_SYNC_DAILY_SALES__'
+                  (r) => r?.id !== '__SYSTEM_SYNC_INSPECTIONS__'
                 );
                 if (listToSave.length === 0) {
                   return { data: null, error: fetchErr, cloudSynced: false, billingRestricted: false };
@@ -1055,7 +924,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           table,
           records,
           clientId: DEVICE_CLIENT_ID,
-          returnFull: table === 'cinema_occupancy',
+          returnFull: false,
         });
         if (internalRes.ok) {
           return {
@@ -1081,7 +950,7 @@ function createInternalTableQueryBuilder(table: string, rawSupabase: SupabaseCli
           table,
           records,
           clientId: DEVICE_CLIENT_ID,
-          returnFull: table === 'cinema_occupancy',
+          returnFull: false,
         }),
         supaWithTimeout,
       ]);
@@ -1269,699 +1138,7 @@ function scheduleDebouncedRealtimeMerge(key: string, fn: () => Promise<any>, del
   }, delayMs);
 }
 
-const recentSalesDeltaMap = new Map<string, DailySalesRecord>();
 const recentInspectionsDeltaMap = new Map<string, ToiletInspectionRecord>();
-const occupancyWriteTimers: Record<string, any> = {};
-let salesArchiveTimer: NodeJS.Timeout | null = null;
-
-const pendingSalesArchiveMap = new Map<string, DailySalesRecord>();
-const lastAutoPushedSalesMap = new Map<string, number>();
-
-async function flushPendingSalesArchive(): Promise<void> {
-  if (salesArchiveTimer) {
-    clearTimeout(salesArchiveTimer);
-    salesArchiveTimer = null;
-  }
-  const cl = getSupabase();
-  if (!cl || pendingSalesArchiveMap.size === 0) return;
-
-  try {
-    const queued = Array.from(pendingSalesArchiveMap.values());
-    pendingSalesArchiveMap.clear();
-
-    const overrideMap = new Map<string, DailySalesRecord>();
-    for (const loc of StorageService.getUserSalesOverrides()) {
-      if (loc && loc.outletId && loc.date && !StorageService.isStaticUneditedSalesRecord(loc)) {
-        overrideMap.set(`${loc.outletId}_${loc.date}`, {
-          ...loc,
-          id: `sales-${loc.outletId}-${loc.date}`,
-          isMigrated: false,
-        });
-      }
-    }
-    for (const item of queued) {
-      if (item && item.outletId && item.date) {
-        overrideMap.set(`${item.outletId}_${item.date}`, item);
-      }
-    }
-
-    const finalOverrides = Array.from(overrideMap.values());
-    if (finalOverrides.length === 0) return;
-
-    const archIso = new Date().toISOString();
-    recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', archIso, true);
-    await cl.from('cinema_sales').upsert(
-      [
-        {
-          id: '__SYSTEM_SYNC_DAILY_SALES__',
-          outlet_id: '__SYSTEM_SYNC__',
-          date: '2026-01-01',
-          shows: finalOverrides as any,
-          updated_at: archIso,
-        },
-      ],
-      { onConflict: 'id' }
-    );
-  } catch (err) {
-    console.warn('Sales archive sync error:', err);
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => {
-    if (pendingSalesArchiveMap.size > 0) {
-      flushPendingSalesArchive().catch(() => {});
-    }
-  });
-}
-
-/**
- * Sinkronisasi Data Sales Harian ke Supabase & Edge Workers (Master Sync + 85-Item Delta Buffer untuk 23 Outlet × 3 Hari)
- */
-export async function syncSalesToSupabase(sales: DailySalesRecord[]): Promise<boolean> {
-  const client = getSupabase();
-  if (!client || sales.length === 0) return false;
-
-  try {
-    const nowIso = new Date().toISOString();
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const normalSales = sales.filter(
-      (s) =>
-        s &&
-        s.outletId &&
-        s.date &&
-        !String(s.id || '').startsWith('__SYSTEM_SYNC_') &&
-        !StorageService.isStaticUneditedSalesRecord(s)
-    );
-
-    if (normalSales.length === 0) return true;
-
-    // Bersihkan record lama (> 3 hari) agar tidak mendesak sales kemarin & hari ini (23 outlet × 2 hari = 46 item)
-    for (const [k, v] of recentSalesDeltaMap.entries()) {
-      if (v && v.date && v.date < threeDaysAgo) {
-        recentSalesDeltaMap.delete(k);
-      }
-    }
-
-    // Jika perangkat ini belum pernah sinkronisasi awal, ambil dulu dari server agar tidak menimpa data device lain
-    if (!lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__']) {
-      const { data: syncRow } = await client
-        .from('cinema_sales')
-        .select('id, shows')
-        .eq('id', '__SYSTEM_SYNC_DAILY_SALES__')
-        .maybeSingle();
-
-      const remoteOverrides: DailySalesRecord[] =
-        syncRow && Array.isArray(syncRow.shows) ? syncRow.shows : [];
-      if (remoteOverrides.length > 0) {
-        StorageService.saveMergedSalesOverrides(remoteOverrides);
-      }
-    }
-
-    // Seed Delta Buffer dengan sales lokal 3 hari terakhir agar seluruh 23 outlet kemarin & hari ini tetap ikut terjaga
-    const localOverrides = StorageService.getUserSalesOverrides();
-    for (const loc of localOverrides) {
-      if (!loc || !loc.outletId || !loc.date || loc.date < threeDaysAgo) continue;
-      const key = `${loc.outletId}_${loc.date}`;
-      const existing = recentSalesDeltaMap.get(key);
-      const exTs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
-      const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
-      if (!existing || locTs >= exTs) {
-        recentSalesDeltaMap.set(key, {
-          ...loc,
-          id: `sales-${loc.outletId}-${loc.date}`,
-          isMigrated: false,
-        });
-      }
-    }
-
-    // Terapkan data sales yang baru saja disimpan sebagai prioritas tertinggi & masukkan ke Delta Buffer & Pending Master
-    normalSales.forEach((s) => {
-      const key = `${s.outletId}_${s.date}`;
-      const normalizedItem: DailySalesRecord = {
-        ...s,
-        id: `sales-${s.outletId}-${s.date}`,
-        isMigrated: false,
-        updatedAt: s.updatedAt || nowIso,
-      };
-      recentSalesDeltaMap.delete(key);
-      recentSalesDeltaMap.set(key, normalizedItem);
-      pendingSalesArchiveMap.set(key, normalizedItem);
-    });
-
-    // Sort kronologis & batasi Delta Buffer maksimal 85 record terbaru (cukup untuk 23 outlet × 3+ hari)
-    const sortedDelta = Array.from(recentSalesDeltaMap.values())
-      .sort((a, b) => {
-        const dA = String(a?.date || '');
-        const dB = String(b?.date || '');
-        if (dA !== dB) return dA < dB ? -1 : 1;
-        return String(a?.updatedAt || '').localeCompare(String(b?.updatedAt || ''));
-      })
-      .slice(-85);
-
-    recentSalesDeltaMap.clear();
-    for (const item of sortedDelta) {
-      recentSalesDeltaMap.set(`${item.outletId}_${item.date}`, item);
-    }
-
-    // 1. Kirim Delta Sales instan (Server & Workers otomatis cross-merge _DELTA__ ke Master __SYSTEM_SYNC_DAILY_SALES__)
-    recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES_DELTA__', nowIso, true);
-    recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', nowIso, true);
-    const { error: deltaErr } = await client.from('cinema_sales').upsert(
-      [
-        {
-          id: '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
-          outlet_id: '__SYSTEM_SYNC__',
-          date: '2026-01-01',
-          shows: sortedDelta as any,
-          updated_at: nowIso,
-        },
-      ],
-      { onConflict: 'id' }
-    );
-
-    if (deltaErr) {
-      setTimeout(() => {
-        flushPendingSalesArchive().catch(() => {});
-      }, 2500);
-    }
-
-    // 2. Debounce master sales archive (600ms) memakai state terbaru dari StorageService
-    if (salesArchiveTimer) clearTimeout(salesArchiveTimer);
-    salesArchiveTimer = setTimeout(() => {
-      flushPendingSalesArchive().catch(() => {});
-    }, 600);
-
-    return !deltaErr;
-  } catch (e) {
-    console.warn('Supabase sales sync error:', e);
-    return false;
-  }
-}
-
-/**
- * Ambil Data Sales Harian dari Supabase (Menggabungkan Master Archive & Delta Terbaru)
- */
-export async function fetchSalesFromSupabase(deltaOnly = false): Promise<DailySalesRecord[] | null> {
-  const client = getSupabase();
-  if (!client) return null;
-
-  try {
-    const dedupedMap = new Map<string, DailySalesRecord>();
-
-    if (deltaOnly) {
-      const { data: syncRow, error } = await client
-        .from('cinema_sales')
-        .select('id, shows, updated_at')
-        .eq('id', '__SYSTEM_SYNC_DAILY_SALES_DELTA__')
-        .maybeSingle();
-
-      if (error) return null;
-
-      if (syncRow) {
-        if (syncRow.updated_at) {
-          recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES_DELTA__', String(syncRow.updated_at), false);
-        }
-        if (Array.isArray(syncRow.shows)) {
-          for (const item of syncRow.shows) {
-            if (item && item.outletId && item.date) {
-              const key = `${item.outletId}_${item.date}`;
-              dedupedMap.set(key, {
-                id: `sales-${item.outletId}-${item.date}`,
-                outletId: item.outletId,
-                date: item.date,
-                shows: Array.isArray(item.shows) ? item.shows : [],
-                isMigrated: false,
-                updatedAt: item.updatedAt || syncRow.updated_at || undefined,
-              });
-            }
-          }
-        }
-      }
-    } else {
-      const { data: syncRows, error } = await client
-        .from('cinema_sales')
-        .select('id, shows, updated_at')
-        .in('id', ['__SYSTEM_SYNC_DAILY_SALES__', '__SYSTEM_SYNC_DAILY_SALES_DELTA__']);
-
-      if (error || !Array.isArray(syncRows)) return null;
-
-      const masterRow = syncRows.find((r: any) => r.id === '__SYSTEM_SYNC_DAILY_SALES__');
-      const deltaRow = syncRows.find((r: any) => r.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-
-      if (masterRow) {
-        if (masterRow.updated_at) {
-          recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', String(masterRow.updated_at), false);
-        }
-        if (Array.isArray(masterRow.shows)) {
-          for (const item of masterRow.shows) {
-            if (item && item.outletId && item.date) {
-              const key = `${item.outletId}_${item.date}`;
-              dedupedMap.set(key, {
-                id: `sales-${item.outletId}-${item.date}`,
-                outletId: item.outletId,
-                date: item.date,
-                shows: Array.isArray(item.shows) ? item.shows : [],
-                isMigrated: false,
-                updatedAt: item.updatedAt || masterRow.updated_at || undefined,
-              });
-            }
-          }
-        }
-      }
-
-      if (deltaRow) {
-        if (deltaRow.updated_at) {
-          recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES_DELTA__', String(deltaRow.updated_at), false);
-        }
-        if (Array.isArray(deltaRow.shows)) {
-          for (const item of deltaRow.shows) {
-            if (item && item.outletId && item.date) {
-              const key = `${item.outletId}_${item.date}`;
-              const existing = dedupedMap.get(key);
-              const exTime = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
-              const delTime = item.updatedAt ? new Date(item.updatedAt).getTime() : Date.now();
-              if (!existing || delTime >= exTime) {
-                dedupedMap.set(key, {
-                  id: `sales-${item.outletId}-${item.date}`,
-                  outletId: item.outletId,
-                  date: item.date,
-                  shows: Array.isArray(item.shows) ? item.shows : [],
-                  isMigrated: false,
-                  updatedAt: item.updatedAt || deltaRow.updated_at || undefined,
-                });
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return Array.from(dedupedMap.values());
-  } catch (e) {
-    console.warn('Supabase fetch sales error:', e);
-    return null;
-  }
-}
-
-/**
- * Sinkronisasi Data Okupansi Studio ke Supabase (Dengan Write-Coalescing Debounce 750ms saat mengetik)
- */
-export async function syncOccupancyToSupabase(
-  outletId: string,
-  date: string,
-  rows: any[],
-  skipMetaPointer = false
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  const id = `${outletId}_${date}`;
-
-  // Jika dipanggil dari ketikan tabel (skipMetaPointer === false), gabungkan ketikan beruntun selama 750ms menjadi 1 request saja
-  if (!skipMetaPointer) {
-    return new Promise((resolve) => {
-      if (occupancyWriteTimers[id]) {
-        clearTimeout(occupancyWriteTimers[id]);
-      }
-      occupancyWriteTimers[id] = setTimeout(async () => {
-        delete occupancyWriteTimers[id];
-        const ok = await executeOccupancyUpsert(outletId, date, rows, false);
-        resolve(ok);
-      }, 750);
-    });
-  }
-
-  return executeOccupancyUpsert(outletId, date, rows, true);
-}
-
-async function executeOccupancyUpsert(
-  outletId: string,
-  date: string,
-  rows: any[],
-  skipMetaPointer: boolean
-): Promise<boolean> {
-  if (!outletId || !date || !Array.isArray(rows) || rows.length === 0) return false;
-  const client = getSupabase();
-  if (!client) return false;
-
-  try {
-    const nowIso = new Date().toISOString();
-    const id = `${outletId}_${date}`;
-    recordSyncTimestamp(id, nowIso, true);
-    recordSyncTimestamp('__SYSTEM_SYNC_OCCUPANCY__', nowIso, true);
-
-    const { error } = await client.from('cinema_occupancy').upsert(
-      {
-        id,
-        outlet_id: outletId,
-        date,
-        rows,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-
-    if (!skipMetaPointer) {
-      await client.from('cinema_sales').upsert(
-        {
-          id: '__SYSTEM_SYNC_OCCUPANCY__',
-          outlet_id: '__SYSTEM_SYNC__',
-          date: '2026-01-01',
-          shows: [{ lastOutletId: outletId, lastDate: date, updatedAt: nowIso }] as any,
-          updated_at: nowIso,
-        },
-        { onConflict: 'id' }
-      );
-    }
-
-    if (error) {
-      console.warn('Sync occupancy to Supabase warning:', error);
-      return false;
-    }
-
-    return true;
-  } catch (e) {
-    console.warn('Supabase occupancy sync error:', e);
-    return false;
-  }
-}
-
-/**
- * Ambil Rekap Okupansi dari Supabase
- */
-export async function fetchOccupancyFromSupabase(
-  outletId?: string,
-  date?: string
-): Promise<any[] | null> {
-  const client = getSupabase();
-  if (!client) return null;
-
-  try {
-    let query = client.from('cinema_occupancy').select('id, outlet_id, date, rows, updated_at');
-    if (outletId) query = query.eq('outlet_id', outletId);
-    if (date) query = query.eq('date', date);
-
-    const { data, error } = await query;
-    if (error || !data) return null;
-
-    return Array.isArray(data)
-      ? data.filter(
-          (r: any) =>
-            r &&
-            Array.isArray(r.rows) &&
-            r.rows.length > 0 &&
-            !/^20(0\d|1\d)-/.test(String(r.date || ''))
-        )
-      : null;
-  } catch (e) {
-    console.warn('Supabase fetch occupancy error:', e);
-    return null;
-  }
-}
-
-/**
- * Merges remote sales records into quota-safe local storage (Timestamp-Safe + Auto-Heal for unsynced local records)
- */
-export async function mergeRemoteSalesToLocal(deltaOnly = false): Promise<boolean> {
-  const remoteSales = await fetchSalesFromSupabase(deltaOnly);
-  if (!remoteSales) return false;
-
-  const currentLocal = StorageService.getDailySales();
-  const localOverrides = StorageService.getUserSalesOverrides();
-  const localByKey = new Map<string, DailySalesRecord>();
-  currentLocal.forEach((loc) => {
-    if (loc && loc.outletId && loc.date) {
-      localByKey.set(`${loc.outletId}_${loc.date}`, loc);
-    }
-  });
-
-  const overrideMap = new Map<string, DailySalesRecord>();
-  localOverrides.forEach((ov) => {
-    if (ov && ov.outletId && ov.date) {
-      overrideMap.set(`${ov.outletId}_${ov.date}`, ov);
-    }
-  });
-
-  const remoteMap = new Map<string, DailySalesRecord>();
-  remoteSales.forEach((r) => {
-    if (r && r.outletId && r.date) {
-      remoteMap.set(`${r.outletId}_${r.date}`, r);
-    }
-  });
-
-  let updated = false;
-
-  remoteMap.forEach((remote, key) => {
-    try {
-      const localSaveTsRaw = localStorage.getItem(`cinema_xxi_sales_local_save_ts_${key}`);
-      if (localSaveTsRaw) {
-        const localSaveTs = Number(localSaveTsRaw);
-        const remoteTs = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-        if (Date.now() - localSaveTs < 15000 && remoteTs < localSaveTs) {
-          return;
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    const normalizedRemote: DailySalesRecord = {
-      ...remote,
-      id: `sales-${remote.outletId}-${remote.date}`,
-      isMigrated: false,
-    };
-
-    const existingLocal = localByKey.get(key);
-    const existingOverride = overrideMap.get(key);
-
-    if (existingLocal) {
-      const localTs = existingOverride?.updatedAt
-        ? new Date(existingOverride.updatedAt).getTime()
-        : existingLocal.updatedAt
-        ? new Date(existingLocal.updatedAt).getTime()
-        : 0;
-      const remoteTs = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-      const localStr = JSON.stringify(existingLocal.shows || []);
-      const remoteStr = JSON.stringify(remote.shows || []);
-
-      const isStaticReplaced =
-        Boolean(existingLocal.isMigrated) &&
-        !existingOverride &&
-        !StorageService.isStaticUneditedSalesRecord(normalizedRemote);
-
-      const shouldAccept =
-        localStr !== remoteStr &&
-        (isStaticReplaced ||
-          remoteTs > localTs ||
-          (remoteTs === 0 && localTs === 0) ||
-          (remoteTs === localTs && !existingOverride));
-
-      if (shouldAccept) {
-        if (!StorageService.isStaticUneditedSalesRecord(normalizedRemote)) {
-          overrideMap.set(key, normalizedRemote);
-        }
-        updated = true;
-      }
-    } else {
-      if (!StorageService.isStaticUneditedSalesRecord(normalizedRemote)) {
-        overrideMap.set(key, normalizedRemote);
-      }
-      updated = true;
-    }
-  });
-
-  const finalOverrides = Array.from(overrideMap.values());
-  if (updated) {
-    StorageService.saveMergedSalesOverrides(finalOverrides);
-    StorageService.broadcastChange('sales');
-  }
-
-  // Continuous Auto-Heal (mirip Inspections): dorong ulang sales lokal 3 hari terakhir yang belum ada / lebih baru di Server
-  if (finalOverrides.length > 0) {
-    const nowMs = Date.now();
-    const threeDaysAgo = new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const yesterdayStr = new Date(nowMs - 1 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const minDateForMode = deltaOnly ? yesterdayStr : threeDaysAgo;
-
-    const unsyncedRecent = finalOverrides
-      .filter((loc) => {
-        if (!loc || !loc.outletId || !loc.date || loc.date < minDateForMode) return false;
-        if (StorageService.isStaticUneditedSalesRecord(loc)) return false;
-        const key = `${loc.outletId}_${loc.date}`;
-        const lastAttempt = lastAutoPushedSalesMap.get(key) || 0;
-        if (nowMs - lastAttempt < 15000) return false;
-
-        const rem = remoteMap.get(key);
-        if (!rem) {
-          if (deltaOnly) {
-            // Delta hanya memuat ~90 record terbaru; jangan anggap record di luar potongan delta sebagai hilang di server
-            // kecuali memang baru disimpan secara lokal pada perangkat ini dalam 24 jam terakhir.
-            try {
-              const localSaveTsRaw = localStorage.getItem(`cinema_xxi_sales_local_save_ts_${key}`);
-              if (!localSaveTsRaw) return false;
-              const localSaveTs = Number(localSaveTsRaw);
-              return Number.isFinite(localSaveTs) && nowMs - localSaveTs < 24 * 60 * 60 * 1000;
-            } catch {
-              return false;
-            }
-          }
-          return true;
-        }
-        const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
-        const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
-        return locTs > remTs;
-      })
-      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-
-    if (unsyncedRecent.length > 0) {
-      const client = getSupabase();
-      if (client) {
-        const nowIso = new Date().toISOString();
-        const batchToPush = unsyncedRecent.slice(-85).map((item) => ({
-          ...item,
-          id: `sales-${item.outletId}-${item.date}`,
-          isMigrated: false,
-          updatedAt: item.updatedAt || nowIso,
-        }));
-        for (const item of batchToPush) {
-          lastAutoPushedSalesMap.set(`${item.outletId}_${item.date}`, nowMs);
-        }
-
-        recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES_DELTA__', nowIso, true);
-        recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', nowIso, true);
-
-        Promise.resolve(
-          client
-            .from('cinema_sales')
-            .upsert(
-              [
-                {
-                  id: '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
-                  outlet_id: '__SYSTEM_SYNC__',
-                  date: '2026-01-01',
-                  shows: batchToPush as any,
-                  updated_at: nowIso,
-                },
-              ],
-              { onConflict: 'id' }
-            )
-        ).catch(() => {});
-      }
-    }
-  }
-
-  return updated;
-}
-
-/**
- * Merges remote occupancy records from Supabase into local storage (Smart Target / Full)
- */
-export async function mergeRemoteOccupancyToLocal(
-  targetOutletId?: string,
-  targetDate?: string
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  // Jika dipanggil dari delta sync tanpa parameter spesifik, cek pointer __SYSTEM_SYNC_OCCUPANCY__ dulu agar hanya unduh 1 baris (~1 KB)
-  if (!targetOutletId && !targetDate && hasCompletedInitialPull) {
-    try {
-      const { data: ptrRow } = await client
-        .from('cinema_sales')
-        .select('id, shows, updated_at')
-        .eq('id', '__SYSTEM_SYNC_OCCUPANCY__')
-        .maybeSingle();
-      if (ptrRow?.updated_at) {
-        recordSyncTimestamp('__SYSTEM_SYNC_OCCUPANCY__', String(ptrRow.updated_at), false);
-      }
-      const ptr = Array.isArray(ptrRow?.shows) ? ptrRow.shows[0] : null;
-      if (ptr && ptr.lastOutletId && ptr.lastDate) {
-        targetOutletId = ptr.lastOutletId;
-        targetDate = ptr.lastDate;
-      }
-    } catch {
-      // fallback
-    }
-  }
-
-  const remoteOcc = await fetchOccupancyFromSupabase(targetOutletId, targetDate);
-  if (!remoteOcc || remoteOcc.length === 0) return false;
-
-  let updated = false;
-  let man: any = null;
-  let manLoaded = false;
-  const movieSyncBatch: Array<{ outletId: string; date: string; rows: any[] }> = [];
-
-  remoteOcc.forEach((row: any) => {
-    const outletId = row.outlet_id;
-    const date = StorageService.normalizeDateStr(row.date || '');
-    const rows = Array.isArray(row.rows) ? row.rows : [];
-    if (outletId && date && rows.length > 0 && !/^20(0\d|1\d)-/.test(date)) {
-      try {
-        const localSaveTsRaw = localStorage.getItem(`cinema_xxi_occupancy_local_save_ts_${outletId}_${date}`);
-        if (localSaveTsRaw) {
-          const localSaveTs = Number(localSaveTsRaw);
-          const remoteTs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
-          if (Date.now() - localSaveTs < 10000 && remoteTs < localSaveTs) {
-            return;
-          }
-        }
-      } catch {
-        // ignore
-      }
-
-      StorageService.cacheOccupancyInMemory(outletId, date, rows);
-
-      const key1 = `cinema_xxi_occupancy_records_${outletId}_${date}`;
-      const key2 = `cinema_xxi_occupancy_${outletId}_${date}`;
-      const existingRaw = safeGetLocalStorageItem(key1) || safeGetLocalStorageItem(key2);
-      const newRaw = JSON.stringify(rows);
-      if (existingRaw !== newRaw) {
-        safeSetLocalStorageItem(key1, newRaw);
-        safeSetLocalStorageItem(key2, newRaw);
-        if (!manLoaded) {
-          manLoaded = true;
-          try {
-            const manRaw = safeGetLocalStorageItem('cinema_xxi_occupancy_manifest');
-            const parsedMan = manRaw ? JSON.parse(manRaw) : {};
-            man = parsedMan && typeof parsedMan === 'object' && !Array.isArray(parsedMan) ? parsedMan : {};
-          } catch {
-            man = {};
-          }
-        }
-        if (man) {
-          if (!man[outletId] || !Array.isArray(man[outletId])) man[outletId] = [];
-          if (!man[outletId].includes(date)) {
-            man[outletId].push(date);
-          }
-          man[`${outletId}_${date}`] = {
-            outletId,
-            date,
-            data: rows,
-            updatedAt: row.updated_at || new Date().toISOString(),
-          };
-        }
-        movieSyncBatch.push({ outletId, date, rows });
-        updated = true;
-      }
-    }
-  });
-
-  if (updated) {
-    if (man) {
-      safeSetLocalStorageItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
-    }
-    if (movieSyncBatch.length > 0) {
-      StorageService.syncOccupancyBatchToMovieHistory(movieSyncBatch, true);
-    }
-    StorageService.broadcastChange('occupancy');
-    StorageService.broadcastChange('movies');
-  }
-
-  return updated;
-}
-
 // Cache tabel opsional yang belum dibuat di SQL Editor agar tidak memicu request 404 berulang (Hemat Log Ingestion)
 const missingOptionalTables = new Set<string>();
 
@@ -2084,26 +1261,16 @@ export async function syncInspectionToSupabaseDetailed(
 
     // 1. PRIORITAS UTAMA: Kirim row atomik ~2KB Per-Outlet-Per-Date secara terpisah
     // agar tidak ikut gagal/timeout jika _DELTA__ besar saat sinyal 4G di toilet lemah.
-    const perShowBackupRowId = `__INSP_DATE_${normalizedRecord.date}__SHOW_${normalizedRecord.outletId}__${Number(normalizedRecord.showNumber)}_${normalizedRecord.type}`;
-    const perShowBackupRow = {
-      id: perShowBackupRowId,
+    const perOutletDateRow = {
+      id: perOutletDateRowId,
       outlet_id: normalizedRecord.outletId,
       date: normalizedRecord.date,
-      shows: [normalizedRecord] as any,
+      shows: lightweightDeltaPayload as any,
       updated_at: nowIso,
     };
 
     const perDateUpsertRes: any = await client.from('cinema_sales').upsert(
-      [
-        {
-          id: perOutletDateRowId,
-          outlet_id: normalizedRecord.outletId,
-          date: normalizedRecord.date,
-          shows: lightweightDeltaPayload as any,
-          updated_at: nowIso,
-        },
-        perShowBackupRow,
-      ],
+      [perOutletDateRow],
       { onConflict: 'id' }
     );
 
@@ -2116,16 +1283,7 @@ export async function syncInspectionToSupabaseDetailed(
 
     // 1b. Hanya kirim cadangan lintas-node jika node utama gagal ATAU saat berjalan dari preview/Express bridge.
     if (!workerSynced || isPreviewBridgeHost()) {
-      void broadcastPerShowBackupToCloudNodes([
-        {
-          id: perOutletDateRowId,
-          outlet_id: normalizedRecord.outletId,
-          date: normalizedRecord.date,
-          shows: lightweightDeltaPayload,
-          updated_at: nowIso,
-        },
-        perShowBackupRow,
-      ]);
+      void broadcastPerShowBackupToCloudNodes([perOutletDateRow]);
     }
 
     if (cloudSynced || workerSynced) {
@@ -2327,13 +1485,6 @@ export async function flushPendingInspectionSyncs(): Promise<{
         for (const item of itemsWithTs) {
           coveredIds.push(item.id);
           flatPayload.push(item as ToiletInspectionRecord);
-          perDateOutletRows.push({
-            id: `__INSP_DATE_${item.date}__SHOW_${item.outletId}__${Number(item.showNumber)}_${item.type}`,
-            outlet_id: item.outletId,
-            date: item.date,
-            shows: [item] as any,
-            updated_at: nowIso,
-          });
         }
       }
 
@@ -2696,11 +1847,8 @@ export async function mergeRemoteInspectionsForDateToLocal(
 async function broadcastPerShowBackupToCloudNodes(rows: any[]): Promise<void> {
   if (!Array.isArray(rows) || rows.length === 0) return;
   if (isWorkerRateLimited()) return;
-  const currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
-  const targetOrigin = LIVE_WORKER_ORIGINS[0];
-  // Jangan tembak ulang domain yang sama atau worker v2 pada akun Cloudflare yang sama (hemat kuota 100k/hari)
-  if (!targetOrigin || targetOrigin === currentOrigin) return;
-  if (Date.now() < (workerEndpointBackoffUntil.get(targetOrigin) || 0)) return;
+  const targetOrigin = getFallbackWorkerOrigin();
+  if (!targetOrigin) return;
 
   const payload = JSON.stringify({
     table: 'cinema_sales',
@@ -3358,804 +2506,6 @@ export async function mergeRemoteInspectionsToLocal(deltaOnly = false): Promise<
   return updated;
 }
 
-/**
- * Sinkronisasi Data Karyawan & Daftar Karyawan Dihapus ke Supabase (1 Batch Request)
- */
-export async function syncEmployeesToSupabase(
-  employees?: Employee[],
-  deletedIds?: string[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  try {
-    const empList = employees || StorageService.getEmployees();
-    const delRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
-    let parsedDel: string[] = [];
-    try {
-      const p = delRaw ? JSON.parse(delRaw) : [];
-      if (Array.isArray(p)) parsedDel = p;
-    } catch {
-      parsedDel = [];
-    }
-    const delList: string[] = deletedIds || parsedDel;
-    const nowIso = new Date().toISOString();
-
-    recordSyncTimestamp('__SYSTEM_SYNC_EMPLOYEES__', nowIso, true);
-    recordSyncTimestamp('__SYSTEM_SYNC_DELETED_EMPLOYEES__', nowIso, true);
-
-    const payload = [
-      {
-        id: '__SYSTEM_SYNC_EMPLOYEES__',
-        outlet_id: '__SYSTEM_SYNC_EMPLOYEES__',
-        date: '2000-01-01',
-        shows: empList as any,
-        updated_at: nowIso,
-      },
-      {
-        id: '__SYSTEM_SYNC_DELETED_EMPLOYEES__',
-        outlet_id: '__SYSTEM_SYNC_DELETED_EMPLOYEES__',
-        date: '2000-01-01',
-        shows: delList as any,
-        updated_at: nowIso,
-      },
-    ];
-
-    const { error } = await client.from('cinema_sales').upsert(payload, { onConflict: 'id' });
-    if (error) {
-      console.warn('Sync employees to Supabase warning:', error);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.warn('Supabase employees sync error:', e);
-    return false;
-  }
-}
-
-/**
- * Ambil & Gabungkan Data Karyawan dari Supabase ke Local Storage (Strict Read-Only: Tanpa Loop Push-Back)
- */
-export async function mergeRemoteEmployeesToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  try {
-    const localEmployees = StorageService.getEmployees();
-    const localDelRaw = safeGetLocalStorageItem('cinema_xxi_deleted_employee_ids');
-    let localDeletedIds: string[] = [];
-    try {
-      const p = localDelRaw ? JSON.parse(localDelRaw) : [];
-      if (Array.isArray(p)) localDeletedIds = p;
-    } catch {
-      localDeletedIds = [];
-    }
-
-    let remoteEmployees: Employee[] = [];
-    const remoteDeletedIds: string[] = [];
-
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .in('id', ['__SYSTEM_SYNC_EMPLOYEES__', '__SYSTEM_SYNC_DELETED_EMPLOYEES__']);
-
-    if (error || !data) return false;
-
-    const empRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_EMPLOYEES__');
-    const delRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_DELETED_EMPLOYEES__');
-
-    if (empRow?.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_EMPLOYEES__', String(empRow.updated_at), false);
-    }
-    if (delRow?.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_DELETED_EMPLOYEES__', String(delRow.updated_at), false);
-    }
-
-    if (delRow && Array.isArray(delRow.shows)) {
-      remoteDeletedIds.push(...delRow.shows);
-    }
-
-    if (empRow && Array.isArray(empRow.shows) && empRow.shows.length > 0) {
-      remoteEmployees = empRow.shows;
-    }
-
-    if (remoteEmployees.length === 0) {
-      return false;
-    }
-
-    const delUpdatedMs = delRow?.updated_at ? new Date(String(delRow.updated_at)).getTime() : 0;
-    const isSupersededByNewerEdit = (emp: Employee | undefined): boolean => {
-      if (!emp) return false;
-      const empMs = (emp as any).updatedAt ? new Date(String((emp as any).updatedAt)).getTime() : 0;
-      return empMs > 0 && (delUpdatedMs === 0 || empMs > delUpdatedMs);
-    };
-
-    const mergedDeletedSet = new Set<string>([...localDeletedIds, ...remoteDeletedIds]);
-
-    const localById = new Map<string, Employee>();
-    const localByNik = new Map<string, Employee>();
-    localEmployees.forEach((le) => {
-      if (le && le.id) localById.set(le.id, le);
-      const cleanNik = le?.nik ? le.nik.trim() : '';
-      if (cleanNik && cleanNik !== '-') localByNik.set(cleanNik, le);
-      if (isSupersededByNewerEdit(le)) {
-        mergedDeletedSet.delete(le.id);
-        if (cleanNik && cleanNik !== '-') mergedDeletedSet.delete(cleanNik);
-      }
-    });
-
-    const mergedDeletedList = Array.from(mergedDeletedSet);
-    safeSetLocalStorageItem('cinema_xxi_deleted_employee_ids', JSON.stringify(mergedDeletedList));
-
-    const mergedList: Employee[] = [];
-    const seenIds = new Set<string>();
-    const seenNiks = new Set<string>();
-
-    for (const rem of remoteEmployees) {
-      if (!rem || !rem.id) continue;
-      const cleanNik = rem.nik ? rem.nik.trim() : '';
-      const loc = localById.get(rem.id) || (cleanNik ? localByNik.get(cleanNik) : undefined);
-
-      if (
-        (mergedDeletedSet.has(rem.id) || (cleanNik && mergedDeletedSet.has(cleanNik))) &&
-        !isSupersededByNewerEdit(rem) &&
-        !isSupersededByNewerEdit(loc)
-      ) {
-        continue;
-      }
-
-      let chosen: Employee = { ...rem };
-
-      if (loc) {
-        const remTime = (rem as any).updatedAt ? new Date((rem as any).updatedAt).getTime() : 0;
-        const locTime = (loc as any).updatedAt ? new Date((loc as any).updatedAt).getTime() : 0;
-
-        if (locTime > remTime) {
-          chosen = { ...rem, ...loc };
-        } else {
-          const remHasDob = rem.tanggalLahir && rem.tanggalLahir !== '-';
-          const locHasDob = loc.tanggalLahir && loc.tanggalLahir !== '-';
-          if (!remHasDob && locHasDob && remTime === 0) {
-            chosen = { ...rem, tanggalLahir: loc.tanggalLahir };
-          }
-        }
-      }
-
-      if (!seenIds.has(chosen.id) && (!cleanNik || cleanNik === '-' || !seenNiks.has(cleanNik))) {
-        seenIds.add(chosen.id);
-        if (cleanNik && cleanNik !== '-') seenNiks.add(cleanNik);
-        mergedList.push(chosen);
-      }
-    }
-
-    for (const loc of localEmployees) {
-      if (!loc || !loc.id) continue;
-      const cleanNik = loc.nik ? loc.nik.trim() : '';
-      if (
-        (mergedDeletedSet.has(loc.id) || (cleanNik && mergedDeletedSet.has(cleanNik))) &&
-        !isSupersededByNewerEdit(loc)
-      ) {
-        continue;
-      }
-      const alreadyIncluded =
-        seenIds.has(loc.id) || (cleanNik && cleanNik !== '-' && seenNiks.has(cleanNik));
-      if (!alreadyIncluded) {
-        const isCustomOrEdited =
-          Boolean((loc as any).updatedAt) ||
-          String(loc.id).startsWith('emp_') ||
-          (loc.tanggalLahir && loc.tanggalLahir !== '-');
-        if (isCustomOrEdited) {
-          seenIds.add(loc.id);
-          if (cleanNik && cleanNik !== '-') seenNiks.add(cleanNik);
-          mergedList.unshift(loc);
-        }
-      }
-    }
-
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_employees') || '';
-    const mergedRaw = JSON.stringify(mergedList);
-
-    if (currentRaw !== mergedRaw && mergedList.length > 0) {
-      safeSetLocalStorageItem('cinema_xxi_employees', mergedRaw);
-      safeSetLocalStorageItem('EMPLOYEES_INITIALIZED_V6', 'true');
-      StorageService.broadcastChange('employees');
-      return true;
-    }
-
-    return false;
-  } catch (e) {
-    console.warn('Merge remote employees error:', e);
-    return false;
-  }
-}
-
-/**
- * Sinkronisasi Data KPI Karyawan ke Supabase (1 Query __SYSTEM_SYNC_EMPLOYEE_KPIS__)
- */
-export async function syncEmployeeKpisToSupabase(records?: EmployeeKpiRecord[]): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  try {
-    const list = records || StorageService.getEmployeeKpis();
-    const nowIso = new Date().toISOString();
-
-    recordSyncTimestamp('__SYSTEM_SYNC_EMPLOYEE_KPIS__', nowIso, true);
-
-    const { error } = await client.from('cinema_sales').upsert(
-      {
-        id: '__SYSTEM_SYNC_EMPLOYEE_KPIS__',
-        outlet_id: '__SYSTEM_SYNC_EMPLOYEE_KPIS__',
-        date: '2000-01-01',
-        shows: list as any,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-    if (error) {
-      console.warn('Sync employee KPIs to Supabase warning:', error);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.warn('Supabase employee KPIs sync error:', e);
-    return false;
-  }
-}
-
-/**
- * Ambil & Gabungkan Data KPI Karyawan dari Supabase ke Local Storage (Read-Only)
- */
-export async function mergeRemoteEmployeeKpisToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  try {
-    const localKpis = StorageService.getEmployeeKpis();
-
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .eq('id', '__SYSTEM_SYNC_EMPLOYEE_KPIS__')
-      .maybeSingle();
-
-    if (error || !data) return false;
-
-    if (data.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_EMPLOYEE_KPIS__', String(data.updated_at), false);
-    }
-
-    const remoteKpis: EmployeeKpiRecord[] = Array.isArray(data.shows) ? data.shows : [];
-    if (remoteKpis.length === 0) return false;
-
-    const kpiMap = new Map<string, EmployeeKpiRecord>();
-    localKpis.forEach((k) => {
-      if (k && k.id) kpiMap.set(k.id, k);
-    });
-    remoteKpis.forEach((rk) => {
-      if (rk && rk.id) kpiMap.set(rk.id, rk);
-    });
-
-    const merged = Array.from(kpiMap.values());
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_employee_kpis') || '[]';
-    const mergedRaw = JSON.stringify(merged);
-
-    if (currentRaw !== mergedRaw) {
-      safeSetLocalStorageItem('cinema_xxi_employee_kpis', mergedRaw);
-      StorageService.broadcastChange('employee-kpis');
-      return true;
-    }
-    return false;
-  } catch (e) {
-    console.warn('Merge remote employee KPIs error:', e);
-    return false;
-  }
-}
-
-/**
- * Sinkronisasi Performance SDM (5 Show Kasir & Tabel Item Produk) ke Supabase Realtime
- */
-export async function syncCashierPerformanceToSupabase(
-  records?: CashierDailyPerformanceRecord[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const nowIso = new Date().toISOString();
-    const allLocal = records || StorageService.getCashierDailyPerformanceAll();
-    const map = new Map<string, CashierDailyPerformanceRecord>();
-
-    if (!lastSeenSyncTimestamps['__SYSTEM_SYNC_SDM_PERFORMANCE__']) {
-      const { data } = await client
-        .from('cinema_sales')
-        .select('id, shows')
-        .eq('id', '__SYSTEM_SYNC_SDM_PERFORMANCE__')
-        .maybeSingle();
-
-      const remoteList: CashierDailyPerformanceRecord[] =
-        data && Array.isArray(data.shows) ? data.shows : [];
-      remoteList.forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    } else {
-      StorageService.getCashierDailyPerformanceAll().forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    }
-
-    allLocal.forEach((lr) => {
-      if (lr && lr.id) {
-        const existing = map.get(lr.id);
-        if (!existing || (lr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(lr.id, lr);
-        }
-      }
-    });
-
-    const finalList = Array.from(map.values());
-    recordSyncTimestamp('__SYSTEM_SYNC_SDM_PERFORMANCE__', nowIso, true);
-
-    await client.from('cinema_sales').upsert(
-      {
-        id: '__SYSTEM_SYNC_SDM_PERFORMANCE__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: finalList,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-    return true;
-  } catch (e) {
-    console.warn('Sync SDM performance error:', e);
-    return false;
-  }
-}
-
-export async function mergeRemoteCashierPerformanceToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .eq('id', '__SYSTEM_SYNC_SDM_PERFORMANCE__')
-      .maybeSingle();
-
-    if (error || !data || !Array.isArray(data.shows)) return false;
-    if (data.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_SDM_PERFORMANCE__', String(data.updated_at), false);
-    }
-
-    const remoteList: CashierDailyPerformanceRecord[] = data.shows;
-    if (remoteList.length === 0) return false;
-
-    const localList = StorageService.getCashierDailyPerformanceAll();
-    const map = new Map<string, CashierDailyPerformanceRecord>();
-    localList.forEach((r) => {
-      if (r && r.id) map.set(r.id, r);
-    });
-    remoteList.forEach((rr) => {
-      if (rr && rr.id) {
-        const existing = map.get(rr.id);
-        if (!existing || (rr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(rr.id, rr);
-        }
-      }
-    });
-
-    const merged = Array.from(map.values());
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_cashier_performance_daily') || '[]';
-    const mergedRaw = JSON.stringify(merged);
-    if (currentRaw !== mergedRaw) {
-      safeSetLocalStorageItem('cinema_xxi_cashier_performance_daily', mergedRaw);
-      StorageService.broadcastChange('sdm-performance');
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-export async function syncCashierProductsToSupabase(
-  records?: CashierMonthlyProductRecord[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const nowIso = new Date().toISOString();
-    const allLocal = records || StorageService.getCashierMonthlyProductsAll();
-    const map = new Map<string, CashierMonthlyProductRecord>();
-
-    if (!lastSeenSyncTimestamps['__SYSTEM_SYNC_SDM_PRODUCTS__']) {
-      const { data } = await client
-        .from('cinema_sales')
-        .select('id, shows')
-        .eq('id', '__SYSTEM_SYNC_SDM_PRODUCTS__')
-        .maybeSingle();
-
-      const remoteList: CashierMonthlyProductRecord[] =
-        data && Array.isArray(data.shows) ? data.shows : [];
-      remoteList.forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    } else {
-      StorageService.getCashierMonthlyProductsAll().forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    }
-
-    allLocal.forEach((lr) => {
-      if (lr && lr.id) {
-        const existing = map.get(lr.id);
-        if (!existing || (lr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(lr.id, lr);
-        }
-      }
-    });
-
-    const finalList = Array.from(map.values());
-    recordSyncTimestamp('__SYSTEM_SYNC_SDM_PRODUCTS__', nowIso, true);
-
-    await client.from('cinema_sales').upsert(
-      {
-        id: '__SYSTEM_SYNC_SDM_PRODUCTS__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: finalList,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-    return true;
-  } catch (e) {
-    console.warn('Sync SDM products error:', e);
-    return false;
-  }
-}
-
-export async function mergeRemoteCashierProductsToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .eq('id', '__SYSTEM_SYNC_SDM_PRODUCTS__')
-      .maybeSingle();
-
-    if (error || !data || !Array.isArray(data.shows)) return false;
-    if (data.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_SDM_PRODUCTS__', String(data.updated_at), false);
-    }
-
-    const remoteList: CashierMonthlyProductRecord[] = data.shows;
-    if (remoteList.length === 0) return false;
-
-    const localList = StorageService.getCashierMonthlyProductsAll();
-    const map = new Map<string, CashierMonthlyProductRecord>();
-    localList.forEach((r) => {
-      if (r && r.id) map.set(r.id, r);
-    });
-    remoteList.forEach((rr) => {
-      if (rr && rr.id) {
-        const existing = map.get(rr.id);
-        if (!existing || (rr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(rr.id, rr);
-        }
-      }
-    });
-
-    const merged = Array.from(map.values());
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_cashier_monthly_products') || '[]';
-    const mergedRaw = JSON.stringify(merged);
-    if (currentRaw !== mergedRaw) {
-      safeSetLocalStorageItem('cinema_xxi_cashier_monthly_products', mergedRaw);
-      StorageService.broadcastChange('sdm-products');
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-let bakingWriteTimer: NodeJS.Timeout | null = null;
-let pendingBakingRecords: BakingSaleRecord[] = [];
-
-export async function syncBakingSalesToSupabase(
-  records?: BakingSaleRecord[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-
-  if (records && records.length > 0) {
-    pendingBakingRecords.push(...records);
-  }
-
-  return new Promise((resolve) => {
-    if (bakingWriteTimer) {
-      clearTimeout(bakingWriteTimer);
-    }
-    bakingWriteTimer = setTimeout(async () => {
-      bakingWriteTimer = null;
-      const recsToSync = pendingBakingRecords.length > 0 ? [...pendingBakingRecords] : undefined;
-      pendingBakingRecords = [];
-      const ok = await executeBakingSalesUpsert(recsToSync);
-      resolve(ok);
-    }, 750);
-  });
-}
-
-async function executeBakingSalesUpsert(
-  records?: BakingSaleRecord[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const nowIso = new Date().toISOString();
-    const localList = StorageService.getBakingSales();
-    const map = new Map<string, BakingSaleRecord>();
-    const makeKey = (r: BakingSaleRecord) => `${r.outletId}_${r.year}_${r.month}`;
-
-    if (!lastSeenSyncTimestamps['__SYSTEM_SYNC_BAKING_SALES__']) {
-      const { data } = await client
-        .from('cinema_sales')
-        .select('id, shows')
-        .eq('id', '__SYSTEM_SYNC_BAKING_SALES__')
-        .maybeSingle();
-
-      const remoteList: BakingSaleRecord[] =
-        data && Array.isArray(data.shows) ? data.shows : [];
-      remoteList.forEach((r) => {
-        if (r && r.outletId && r.year && r.month) {
-          map.set(makeKey(r), r);
-        }
-      });
-    } else {
-      localList.forEach((r) => {
-        if (r && r.outletId && r.year && r.month) {
-          map.set(makeKey(r), r);
-        }
-      });
-    }
-
-    const toMerge = records && records.length > 0 ? records : localList;
-    toMerge.forEach((lr) => {
-      if (!lr || !lr.outletId || !lr.year || !lr.month) return;
-      const key = makeKey(lr);
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, lr);
-      } else {
-        const mergedDaily: { [day: number]: { [productId: number]: number } } = {
-          ...(existing.dailySales || {}),
-        };
-        Object.entries(lr.dailySales || {}).forEach(([dayStr, prodMap]) => {
-          const d = Number(dayStr);
-          mergedDaily[d] = {
-            ...(mergedDaily[d] || {}),
-            ...(prodMap || {}),
-          };
-        });
-        map.set(key, {
-          ...existing,
-          ...lr,
-          dailySales: mergedDaily,
-          productTargets: {
-            ...(existing.productTargets || {}),
-            ...(lr.productTargets || {}),
-          },
-          updatedAt: lr.updatedAt || nowIso,
-        });
-      }
-    });
-
-    const finalArray = Array.from(map.values());
-    recordSyncTimestamp('__SYSTEM_SYNC_BAKING_SALES__', nowIso, true);
-
-    const { error } = await client.from('cinema_sales').upsert(
-      {
-        id: '__SYSTEM_SYNC_BAKING_SALES__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: finalArray,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-    if (error) {
-      console.warn('Sync baking sales warning:', error);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.warn('Sync baking sales error:', e);
-    return false;
-  }
-}
-
-export async function mergeRemoteBakingSalesToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .eq('id', '__SYSTEM_SYNC_BAKING_SALES__')
-      .maybeSingle();
-
-    if (error || !data || !Array.isArray(data.shows)) {
-      return false;
-    }
-
-    if (data.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_BAKING_SALES__', String(data.updated_at), false);
-    }
-
-    const remoteList: BakingSaleRecord[] = data.shows;
-    if (remoteList.length === 0) return false;
-
-    const localList = StorageService.getBakingSales();
-    const map = new Map<string, BakingSaleRecord>();
-    const makeKey = (r: BakingSaleRecord) => `${r.outletId}_${r.year}_${r.month}`;
-
-    localList.forEach((r) => {
-      if (r && r.outletId && r.year && r.month) {
-        map.set(makeKey(r), r);
-      }
-    });
-
-    remoteList.forEach((rr) => {
-      if (!rr || !rr.outletId || !rr.year || !rr.month) return;
-      const key = makeKey(rr);
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, rr);
-      } else {
-        const isRemoteNewer = (rr.updatedAt || '') >= (existing.updatedAt || '');
-        const mergedDaily: { [day: number]: { [productId: number]: number } } = {};
-        const allDays = new Set([
-          ...Object.keys(existing.dailySales || {}),
-          ...Object.keys(rr.dailySales || {}),
-        ]);
-        allDays.forEach((dayStr) => {
-          const d = Number(dayStr);
-          mergedDaily[d] = isRemoteNewer
-            ? { ...(existing.dailySales?.[d] || {}), ...(rr.dailySales?.[d] || {}) }
-            : { ...(rr.dailySales?.[d] || {}), ...(existing.dailySales?.[d] || {}) };
-        });
-
-        map.set(key, {
-          ...(isRemoteNewer ? existing : rr),
-          ...(isRemoteNewer ? rr : existing),
-          dailySales: mergedDaily,
-          productTargets: {
-            ...(existing.productTargets || {}),
-            ...(rr.productTargets || {}),
-          },
-        });
-      }
-    });
-
-    const merged = Array.from(map.values());
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_baking_sales') || '[]';
-    const mergedRaw = JSON.stringify(merged);
-    if (currentRaw !== mergedRaw) {
-      safeSetLocalStorageItem('cinema_xxi_baking_sales', mergedRaw);
-      StorageService.broadcastChange('baking');
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-export async function syncDailySectionSalesToSupabase(
-  records?: DailySectionSalesRecord[]
-): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const nowIso = new Date().toISOString();
-    const allLocal = records || StorageService.getDailySectionSalesAll();
-    const map = new Map<string, DailySectionSalesRecord>();
-
-    if (!lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SECTION__']) {
-      const { data } = await client
-        .from('cinema_sales')
-        .select('id, shows')
-        .eq('id', '__SYSTEM_SYNC_DAILY_SECTION__')
-        .maybeSingle();
-
-      const remoteList: DailySectionSalesRecord[] =
-        data && Array.isArray(data.shows) ? data.shows : [];
-      remoteList.forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    } else {
-      StorageService.getDailySectionSalesAll().forEach((r) => {
-        if (r && r.id) map.set(r.id, r);
-      });
-    }
-
-    allLocal.forEach((lr) => {
-      if (lr && lr.id) {
-        const existing = map.get(lr.id);
-        if (!existing || (lr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(lr.id, lr);
-        }
-      }
-    });
-
-    const finalList = Array.from(map.values());
-    recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SECTION__', nowIso, true);
-
-    await client.from('cinema_sales').upsert(
-      {
-        id: '__SYSTEM_SYNC_DAILY_SECTION__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: finalList,
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    );
-    return true;
-  } catch (e) {
-    console.warn('Sync daily section error:', e);
-    return false;
-  }
-}
-
-export async function mergeRemoteDailySectionSalesToLocal(): Promise<boolean> {
-  const client = getSupabase();
-  if (!client) return false;
-  try {
-    const { data, error } = await client
-      .from('cinema_sales')
-      .select('id, shows, updated_at')
-      .eq('id', '__SYSTEM_SYNC_DAILY_SECTION__')
-      .maybeSingle();
-
-    if (error || !data || !Array.isArray(data.shows)) return false;
-    if (data.updated_at) {
-      recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SECTION__', String(data.updated_at), false);
-    }
-
-    const remoteList: DailySectionSalesRecord[] = data.shows;
-    if (remoteList.length === 0) return false;
-
-    const localList = StorageService.getDailySectionSalesAll();
-    const map = new Map<string, DailySectionSalesRecord>();
-    localList.forEach((r) => {
-      if (r && r.id) map.set(r.id, r);
-    });
-    remoteList.forEach((rr) => {
-      if (rr && rr.id) {
-        const existing = map.get(rr.id);
-        if (!existing || (rr.updatedAt || '') >= (existing.updatedAt || '')) {
-          map.set(rr.id, rr);
-        }
-      }
-    });
-
-    const merged = Array.from(map.values());
-    const currentRaw = safeGetLocalStorageItem('cinema_xxi_daily_section_sales') || '[]';
-    const mergedRaw = JSON.stringify(merged);
-    if (currentRaw !== mergedRaw) {
-      safeSetLocalStorageItem('cinema_xxi_daily_section_sales', mergedRaw);
-      StorageService.broadcastChange('sdm-section');
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
 export async function syncOutletsAndAreasToSupabase(
   outlets?: Outlet[],
   areas?: Area[]
@@ -4295,11 +2645,7 @@ export async function mergeRemoteOutletsAndAreasToLocal(): Promise<boolean> {
 let additionalModulesTimer: NodeJS.Timeout | null = null;
 const pendingAdditionalModules = new Set<
   | 'users'
-  | 'genres'
-  | 'administration'
-  | 'bopo'
   | 'lost_found'
-  | 'warehouse'
   | 'maintenance'
   | 'daily_quotes'
   | 'iot_monitoring'
@@ -4309,16 +2655,12 @@ const pendingAdditionalModules = new Set<
 >();
 
 /**
- * Sinkronisasi Modul Tambahan (Users, Genre Film, Administrasi, BOPO, Lost & Found, Gudang/Inventory, Maintenance, Kata-kata Hari Ini, IoT Monitoring, Data Aset Toilet) dengan Debounce
+ * Sinkronisasi Modul Tambahan (Users, Lost & Found, Maintenance, Kata-kata Hari Ini, IoT Monitoring, Data Aset Toilet, Riwayat Kerusakan) dengan Debounce
  */
 export async function syncAdditionalModulesToSupabase(
   modules: Array<
     | 'users'
-    | 'genres'
-    | 'administration'
-    | 'bopo'
     | 'lost_found'
-    | 'warehouse'
     | 'maintenance'
     | 'daily_quotes'
     | 'iot_monitoring'
@@ -4327,11 +2669,7 @@ export async function syncAdditionalModulesToSupabase(
     | 'inspection_hidden_outlets'
   > = [
     'users',
-    'genres',
-    'administration',
-    'bopo',
     'lost_found',
-    'warehouse',
     'maintenance',
     'daily_quotes',
     'iot_monitoring',
@@ -4362,11 +2700,7 @@ export async function syncAdditionalModulesToSupabase(
 async function executeAdditionalModulesUpsert(
   modules: Array<
     | 'users'
-    | 'genres'
-    | 'administration'
-    | 'bopo'
     | 'lost_found'
-    | 'warehouse'
     | 'maintenance'
     | 'daily_quotes'
     | 'iot_monitoring'
@@ -4402,42 +2736,6 @@ async function executeAdditionalModulesUpsert(
       });
     }
 
-    if (modules.includes('genres')) {
-      const genres = StorageService.getFilmGenreRegistry();
-      recordSyncTimestamp('__SYSTEM_SYNC_FILM_GENRES__', nowIso, true);
-      rowsToUpsert.push({
-        id: '__SYSTEM_SYNC_FILM_GENRES__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: [genres],
-        updated_at: nowIso,
-      });
-    }
-
-    if (modules.includes('administration')) {
-      const admins = StorageService.getOutletAdministrations();
-      recordSyncTimestamp('__SYSTEM_SYNC_ADMINISTRATION__', nowIso, true);
-      rowsToUpsert.push({
-        id: '__SYSTEM_SYNC_ADMINISTRATION__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: admins,
-        updated_at: nowIso,
-      });
-    }
-
-    if (modules.includes('bopo')) {
-      const bopo = StorageService.getBopoRecords();
-      recordSyncTimestamp('__SYSTEM_SYNC_BOPO__', nowIso, true);
-      rowsToUpsert.push({
-        id: '__SYSTEM_SYNC_BOPO__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: bopo,
-        updated_at: nowIso,
-      });
-    }
-
     if (modules.includes('lost_found')) {
       const lostFound = StorageService.getLostAndFoundRecords();
       recordSyncTimestamp('__SYSTEM_SYNC_LOST_FOUND__', nowIso, true);
@@ -4446,21 +2744,6 @@ async function executeAdditionalModulesUpsert(
         outlet_id: '__SYSTEM_SYNC__',
         date: '2026-01-01',
         shows: lostFound,
-        updated_at: nowIso,
-      });
-    }
-
-    if (modules.includes('warehouse')) {
-      const items = StorageService.getWarehouseItems();
-      const txs = StorageService.getStockTransactions();
-      const opname = StorageService.getStockOpnameHistory();
-      const drafts = StorageService.getAllStockOpnameDrafts();
-      recordSyncTimestamp('__SYSTEM_SYNC_WAREHOUSE__', nowIso, true);
-      rowsToUpsert.push({
-        id: '__SYSTEM_SYNC_WAREHOUSE__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: [{ items, txs, opname, drafts, updatedAt: nowIso }],
         updated_at: nowIso,
       });
     }
@@ -4806,146 +3089,6 @@ export async function pullMaintenanceNow(): Promise<{
   }
 }
 
-let inFlightSalesPull: Promise<boolean> | null = null;
-let lastSalesPullNowMs = 0;
-const SALES_MENU_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 45000 : 90000;
-const SALES_DELTA_MAX_GAP_MS = 48 * 60 * 60 * 1000;
-
-function canUseDeltaOnlySalesSync(
-  masterUpdatedAt?: string,
-  deltaUpdatedAt?: string,
-  forceFull = false
-): boolean {
-  if (forceFull) return false;
-  const prevMasterTs = lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__'];
-  if (!prevMasterTs) return false;
-  if (StorageService.getUserSalesOverrides().length === 0) return false;
-  const deltaChanged =
-    Boolean(deltaUpdatedAt) &&
-    lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] !== deltaUpdatedAt;
-  if (!deltaChanged) return false;
-  if (masterUpdatedAt) {
-    const prevMs = new Date(prevMasterTs).getTime();
-    const nextMs = new Date(masterUpdatedAt).getTime();
-    if (
-      Number.isFinite(prevMs) &&
-      Number.isFinite(nextMs) &&
-      nextMs - prevMs > SALES_DELTA_MAX_GAP_MS
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export async function pullSalesNow(includeBaking = true): Promise<boolean> {
-  if (inFlightSalesPull) return inFlightSalesPull;
-  if (isWorkerRateLimited() && shouldSkipSupabaseCloud()) {
-    return false;
-  }
-  const now = Date.now();
-  if (now - lastSalesPullNowMs < SALES_MENU_PULL_COOLDOWN_MS) {
-    return false;
-  }
-  lastSalesPullNowMs = now;
-
-  inFlightSalesPull = (async () => {
-    try {
-      const hasLocalSales = StorageService.getUserSalesOverrides().length > 0;
-      const hasMasterBaseline = Boolean(lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__']);
-      const client = getSupabase();
-
-      if (hasLocalSales && hasMasterBaseline && client) {
-        const metaIds = includeBaking
-          ? [
-              '__SYSTEM_SYNC_DAILY_SALES__',
-              '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
-              '__SYSTEM_SYNC_BAKING_SALES__',
-            ]
-          : ['__SYSTEM_SYNC_DAILY_SALES__', '__SYSTEM_SYNC_DAILY_SALES_DELTA__'];
-
-        const { data: metaRows, error: metaErr } = await client
-          .from('cinema_sales')
-          .select('id, updated_at')
-          .in('id', metaIds);
-
-        if (metaErr || !Array.isArray(metaRows) || metaRows.length === 0) {
-          return false;
-        }
-
-        const masterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
-        const deltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-        const bakingRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_BAKING_SALES__');
-
-        const masterUpdatedAt = masterRow?.updated_at ? String(masterRow.updated_at) : undefined;
-        const deltaUpdatedAt = deltaRow?.updated_at ? String(deltaRow.updated_at) : undefined;
-        const bakingUpdatedAt = bakingRow?.updated_at ? String(bakingRow.updated_at) : undefined;
-
-        const masterChanged =
-          Boolean(masterUpdatedAt) &&
-          lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES__'] !== masterUpdatedAt;
-        const deltaChanged =
-          Boolean(deltaUpdatedAt) &&
-          lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] !== deltaUpdatedAt;
-        const bakingChanged =
-          includeBaking &&
-          Boolean(bakingUpdatedAt) &&
-          lastSeenSyncTimestamps['__SYSTEM_SYNC_BAKING_SALES__'] !== bakingUpdatedAt;
-
-        if (!masterChanged && !deltaChanged && !bakingChanged) {
-          return false;
-        }
-
-        const tasks: Promise<boolean>[] = [];
-        if (masterChanged || deltaChanged) {
-          if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, false)) {
-            tasks.push(
-              mergeRemoteSalesToLocal(true).then((didUpdate) => {
-                if (
-                  deltaUpdatedAt &&
-                  lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
-                  masterUpdatedAt
-                ) {
-                  recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
-                }
-                return didUpdate;
-              })
-            );
-          } else if (masterChanged) {
-            tasks.push(mergeRemoteSalesToLocal(false));
-          } else if (deltaChanged) {
-            tasks.push(mergeRemoteSalesToLocal(true));
-          }
-        }
-        if (bakingChanged) {
-          tasks.push(
-            mergeRemoteBakingSalesToLocal().then((didUpdate) => {
-              if (bakingUpdatedAt) {
-                recordSyncTimestamp('__SYSTEM_SYNC_BAKING_SALES__', bakingUpdatedAt, false);
-              }
-              return didUpdate;
-            })
-          );
-        }
-
-        const results = await Promise.allSettled(tasks);
-        return results.some((r) => r.status === 'fulfilled' && r.value);
-      }
-
-      const tasks: Promise<boolean>[] = [mergeRemoteSalesToLocal(false)];
-      if (includeBaking) {
-        tasks.push(mergeRemoteBakingSalesToLocal());
-      }
-      const results = await Promise.allSettled(tasks);
-      return results.some((r) => r.status === 'fulfilled' && r.value);
-    } finally {
-      inFlightSalesPull = null;
-    }
-  })();
-
-  return inFlightSalesPull;
-}
-
 export async function mergeRemoteAdditionalModulesToLocal(
   specificIds?: string[]
 ): Promise<boolean> {
@@ -4958,11 +3101,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
         ? specificIds
         : [
             '__SYSTEM_SYNC_USERS__',
-            '__SYSTEM_SYNC_FILM_GENRES__',
-            '__SYSTEM_SYNC_ADMINISTRATION__',
-            '__SYSTEM_SYNC_BOPO__',
             '__SYSTEM_SYNC_LOST_FOUND__',
-            '__SYSTEM_SYNC_WAREHOUSE__',
             '__SYSTEM_SYNC_MAINTENANCE__',
             '__SYSTEM_SYNC_DAILY_QUOTES__',
             '__SYSTEM_SYNC_IOT_MONITORING__',
@@ -5052,62 +3191,6 @@ export async function mergeRemoteAdditionalModulesToLocal(
       }
     }
 
-    const genresRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_FILM_GENRES__');
-    if (genresRow && Array.isArray(genresRow.shows) && genresRow.shows[0]) {
-      const remoteGenres = genresRow.shows[0];
-      if (remoteGenres && typeof remoteGenres === 'object') {
-        const localGenres = StorageService.getFilmGenreRegistry();
-        const mergedGenres = { ...localGenres, ...remoteGenres };
-        const curRaw = safeGetLocalStorageItem('cinema_xxi_movie_genres') || '{}';
-        const nextRaw = JSON.stringify(mergedGenres);
-        if (curRaw !== nextRaw) {
-          safeSetLocalStorageItem('cinema_xxi_movie_genres', nextRaw);
-          StorageService.broadcastChange('genre-updated');
-          updated = true;
-        }
-      }
-    }
-
-    const adminRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_ADMINISTRATION__');
-    if (adminRow && Array.isArray(adminRow.shows)) {
-      const localAdmins = StorageService.getOutletAdministrations();
-      const map = new Map<string, any>();
-      localAdmins.forEach((a) => map.set(`${a.outletId}_${a.month}`, a));
-      adminRow.shows.forEach((ra: any) => {
-        if (ra && ra.outletId && ra.month) {
-          map.set(`${ra.outletId}_${ra.month}`, ra);
-        }
-      });
-      const merged = Array.from(map.values());
-      const curRaw = safeGetLocalStorageItem('cinema_xxi_outlet_administration') || '[]';
-      const nextRaw = JSON.stringify(merged);
-      if (curRaw !== nextRaw) {
-        safeSetLocalStorageItem('cinema_xxi_outlet_administration', nextRaw);
-        StorageService.broadcastChange('administration');
-        updated = true;
-      }
-    }
-
-    const bopoRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_BOPO__');
-    if (bopoRow && Array.isArray(bopoRow.shows)) {
-      const localBopo = StorageService.getBopoRecords();
-      const map = new Map<string, any>();
-      localBopo.forEach((b) => map.set(`${b.outletId}_${b.month}`, b));
-      bopoRow.shows.forEach((rb: any) => {
-        if (rb && rb.outletId && rb.month) {
-          map.set(`${rb.outletId}_${rb.month}`, rb);
-        }
-      });
-      const merged = Array.from(map.values());
-      const curRaw = safeGetLocalStorageItem('cinema_xxi_bopo_records') || '[]';
-      const nextRaw = JSON.stringify(merged);
-      if (curRaw !== nextRaw) {
-        safeSetLocalStorageItem('cinema_xxi_bopo_records', nextRaw);
-        StorageService.broadcastChange('bopo');
-        updated = true;
-      }
-    }
-
     const lfRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_LOST_FOUND__');
     if (lfRow && Array.isArray(lfRow.shows)) {
       const curRaw = safeGetLocalStorageItem('cinema_xxi_lost_and_found') || '[]';
@@ -5116,47 +3199,6 @@ export async function mergeRemoteAdditionalModulesToLocal(
         safeSetLocalStorageItem('cinema_xxi_lost_and_found', nextRaw);
         StorageService.broadcastChange('lost-found');
         updated = true;
-      }
-    }
-
-    const whRow = data.find((r: any) => r.id === '__SYSTEM_SYNC_WAREHOUSE__');
-    if (whRow && Array.isArray(whRow.shows) && whRow.shows[0]) {
-      const payload = whRow.shows[0];
-      if (Array.isArray(payload.items)) {
-        const curRaw = safeGetLocalStorageItem('cinema_xxi_warehouse_items') || '[]';
-        const nextRaw = JSON.stringify(payload.items);
-        if (curRaw !== nextRaw) {
-          safeSetLocalStorageItem('cinema_xxi_warehouse_items', nextRaw);
-          StorageService.broadcastChange('warehouse-items');
-          updated = true;
-        }
-      }
-      if (Array.isArray(payload.txs)) {
-        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_transactions') || '[]';
-        const nextRaw = JSON.stringify(payload.txs);
-        if (curRaw !== nextRaw) {
-          safeSetLocalStorageItem('cinema_xxi_stock_transactions', nextRaw);
-          StorageService.broadcastChange('stock-transactions');
-          updated = true;
-        }
-      }
-      if (Array.isArray(payload.opname)) {
-        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_opname_history') || '[]';
-        const nextRaw = JSON.stringify(payload.opname);
-        if (curRaw !== nextRaw) {
-          safeSetLocalStorageItem('cinema_xxi_stock_opname_history', nextRaw);
-          StorageService.broadcastChange('stock-opname');
-          updated = true;
-        }
-      }
-      if (payload.drafts && typeof payload.drafts === 'object') {
-        const curRaw = safeGetLocalStorageItem('cinema_xxi_stock_opname_drafts') || '{}';
-        const nextRaw = JSON.stringify(payload.drafts);
-        if (curRaw !== nextRaw) {
-          safeSetLocalStorageItem('cinema_xxi_stock_opname_drafts', nextRaw);
-          StorageService.broadcastChange('stock-opname-drafts');
-          updated = true;
-        }
       }
     }
 
@@ -5465,31 +3507,22 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
           }
         });
       } else {
-        const isSalesEmpty = StorageService.getUserSalesOverrides().length === 0;
         const isInspEmpty = StorageService.getInspections().length === 0;
-        const isOccManifestEmpty = !localStorage.getItem('cinema_xxi_occupancy_manifest');
         [
-          '__SYSTEM_SYNC_DAILY_SALES__',
           '__SYSTEM_SYNC_OUTLETS__',
-          '__SYSTEM_SYNC_SDM_PERFORMANCE__',
-          '__SYSTEM_SYNC_SDM_PRODUCTS__',
-          '__SYSTEM_SYNC_BAKING_SALES__',
-          '__SYSTEM_SYNC_EMPLOYEES__',
+          '__SYSTEM_SYNC_AREAS__',
           '__SYSTEM_SYNC_DAILY_QUOTES__',
           '__SYSTEM_SYNC_MAINTENANCE__',
           '__SYSTEM_SYNC_LOST_FOUND__',
-          '__SYSTEM_SYNC_BOPO__',
-          '__SYSTEM_SYNC_ADMINISTRATION__',
+          '__SYSTEM_SYNC_IOT_MONITORING__',
           '__SYSTEM_SYNC_USERS__',
-          '__SYSTEM_SYNC_FILM_GENRES__',
           '__SYSTEM_SYNC_TOILET_ASSETS__',
           '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
           '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
         ].forEach((syncId) => {
           if (!serverIds.has(syncId)) return;
           const missingTs = !lastSeenSyncTimestamps[syncId];
-          const missingCriticalLocal = syncId === '__SYSTEM_SYNC_DAILY_SALES__' && isSalesEmpty;
-          if (forceFull || missingTs || missingCriticalLocal) {
+          if (forceFull || missingTs) {
             changedIds.add(syncId);
           }
         });
@@ -5499,9 +3532,6 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
           (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_INSPECTIONS__'] || isInspEmpty)
         ) {
           changedIds.add('__SYSTEM_SYNC_INSPECTIONS__');
-        }
-        if (forceFull || !lastSeenSyncTimestamps['__SYSTEM_SYNC_OCCUPANCY__'] || isOccManifestEmpty) {
-          changedIds.add('__SYSTEM_SYNC_OCCUPANCY__');
         }
       }
     }
@@ -5519,12 +3549,10 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
 
     const changedAdditional = [
       '__SYSTEM_SYNC_USERS__',
-      '__SYSTEM_SYNC_FILM_GENRES__',
-      '__SYSTEM_SYNC_ADMINISTRATION__',
-      '__SYSTEM_SYNC_BOPO__',
       '__SYSTEM_SYNC_LOST_FOUND__',
       '__SYSTEM_SYNC_MAINTENANCE__',
       '__SYSTEM_SYNC_DAILY_QUOTES__',
+      '__SYSTEM_SYNC_IOT_MONITORING__',
       '__SYSTEM_SYNC_TOILET_ASSETS__',
       '__SYSTEM_SYNC_TOILET_DAMAGE_HISTORY__',
       '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__',
@@ -5539,39 +3567,6 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
     }
 
     if (!isUnauth && !isCleanerOnly) {
-      const hasSalesMasterChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES__');
-      const hasSalesDeltaChange = changedIds.has('__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-      if (hasSalesMasterChange || hasSalesDeltaChange) {
-        const salesMasterRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES__');
-        const salesDeltaRow = metaRows.find((r: any) => r?.id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__');
-        const masterUpdatedAt = salesMasterRow?.updated_at ? String(salesMasterRow.updated_at) : undefined;
-        const deltaUpdatedAt = salesDeltaRow?.updated_at ? String(salesDeltaRow.updated_at) : undefined;
-
-        if (canUseDeltaOnlySalesSync(masterUpdatedAt, deltaUpdatedAt, forceFull)) {
-          tasks.push(
-            mergeRemoteSalesToLocal(true).then((didUpdate) => {
-              if (
-                deltaUpdatedAt &&
-                lastSeenSyncTimestamps['__SYSTEM_SYNC_DAILY_SALES_DELTA__'] === deltaUpdatedAt &&
-                masterUpdatedAt
-              ) {
-                recordSyncTimestamp('__SYSTEM_SYNC_DAILY_SALES__', masterUpdatedAt, false);
-              }
-              return didUpdate;
-            })
-          );
-        } else if (hasSalesMasterChange) {
-          tasks.push(mergeRemoteSalesToLocal(false));
-        } else if (hasSalesDeltaChange) {
-          tasks.push(mergeRemoteSalesToLocal(true));
-        }
-      }
-      if (changedIds.has('__SYSTEM_SYNC_BAKING_SALES__')) {
-        tasks.push(mergeRemoteBakingSalesToLocal());
-      }
-      if (changedIds.has('__SYSTEM_SYNC_OCCUPANCY__')) {
-        tasks.push(mergeRemoteOccupancyToLocal());
-      }
       if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS__')) {
         const canUseLightweightInspSync =
           !isInitialPullNow && StorageService.getInspections().length > 0;
@@ -5586,24 +3581,6 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         }
       } else if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
         tasks.push(mergeRemoteInspectionsToLocal(true));
-      }
-      if (
-        changedIds.has('__SYSTEM_SYNC_EMPLOYEES__') ||
-        changedIds.has('__SYSTEM_SYNC_DELETED_EMPLOYEES__')
-      ) {
-        tasks.push(mergeRemoteEmployeesToLocal());
-      }
-      if (changedIds.has('__SYSTEM_SYNC_EMPLOYEE_KPIS__')) {
-        tasks.push(mergeRemoteEmployeeKpisToLocal());
-      }
-      if (changedIds.has('__SYSTEM_SYNC_SDM_PERFORMANCE__')) {
-        tasks.push(mergeRemoteCashierPerformanceToLocal());
-      }
-      if (changedIds.has('__SYSTEM_SYNC_SDM_PRODUCTS__')) {
-        tasks.push(mergeRemoteCashierProductsToLocal());
-      }
-      if (changedIds.has('__SYSTEM_SYNC_DAILY_SECTION__')) {
-        tasks.push(mergeRemoteDailySectionSalesToLocal());
       }
     }
 
@@ -5621,8 +3598,6 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         !id ||
         !updatedAt ||
         !changedIds.has(id) ||
-        id === '__SYSTEM_SYNC_DAILY_SALES__' ||
-        id === '__SYSTEM_SYNC_DAILY_SALES_DELTA__' ||
         id === '__SYSTEM_SYNC_INSPECTIONS__' ||
         id === '__SYSTEM_SYNC_INSPECTIONS_DELTA__'
       ) {
@@ -5682,71 +3657,7 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
       }
     }
 
-    // 2. User Sales Overrides
-    const salesOverrides = StorageService.getUserSalesOverrides();
-    if (salesOverrides.length > 0) {
-      const threeDaysAgoSales = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
-        .toISOString()
-        .slice(0, 10);
-      const recentSalesDelta = salesOverrides
-        .filter((s) => s && (!s.date || s.date >= threeDaysAgoSales))
-        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
-        .slice(-85);
-
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_DAILY_SALES__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: salesOverrides,
-        updated_at: getSeedTs('__SYSTEM_SYNC_DAILY_SALES__'),
-      });
-      if (recentSalesDelta.length > 0) {
-        batchRecords.push({
-          id: '__SYSTEM_SYNC_DAILY_SALES_DELTA__',
-          outlet_id: '__SYSTEM_SYNC__',
-          date: '2026-01-01',
-          shows: recentSalesDelta,
-          updated_at: getSeedTs('__SYSTEM_SYNC_DAILY_SALES_DELTA__'),
-        });
-      }
-    }
-
-    // 3. Baking Sales
-    const baking = StorageService.getBakingSales();
-    if (baking.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_BAKING_SALES__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: baking,
-        updated_at: getSeedTs('__SYSTEM_SYNC_BAKING_SALES__'),
-      });
-    }
-
-    // 4. Employees & KPIs & SDM
-    const kpis = StorageService.getEmployeeKpis();
-    if (kpis.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_EMPLOYEE_KPIS__',
-        outlet_id: '__SYSTEM_SYNC_EMPLOYEE_KPIS__',
-        date: '2000-01-01',
-        shows: kpis,
-        updated_at: getSeedTs('__SYSTEM_SYNC_EMPLOYEE_KPIS__'),
-      });
-    }
-
-    const sdmPerf = StorageService.getCashierDailyPerformanceAll();
-    if (sdmPerf.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_SDM_PERFORMANCE__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: sdmPerf,
-        updated_at: getSeedTs('__SYSTEM_SYNC_SDM_PERFORMANCE__'),
-      });
-    }
-
-    // 5. Additional Modules (Outlets, Areas, Employees, SDM, Admin, BOPO, Lost & Found, Warehouse)
+    // 2. Outlets, Areas, Maintenance, Daily Quotes, Lost & Found
     const outlets = StorageService.getOutlets();
     if (outlets.length > 0) {
       batchRecords.push({
@@ -5765,36 +3676,6 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
         date: '2026-01-01',
         shows: areas,
         updated_at: getSeedTs('__SYSTEM_SYNC_AREAS__'),
-      });
-    }
-    const employees = StorageService.getEmployees();
-    if (employees.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_EMPLOYEES__',
-        outlet_id: '__SYSTEM_SYNC_EMPLOYEES__',
-        date: '2000-01-01',
-        shows: employees,
-        updated_at: getSeedTs('__SYSTEM_SYNC_EMPLOYEES__'),
-      });
-    }
-    const sdmProd = StorageService.getCashierMonthlyProductsAll();
-    if (sdmProd.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_SDM_PRODUCTS__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: sdmProd,
-        updated_at: getSeedTs('__SYSTEM_SYNC_SDM_PRODUCTS__'),
-      });
-    }
-    const dailySec = StorageService.getDailySectionSalesAll();
-    if (dailySec.length > 0) {
-      batchRecords.push({
-        id: '__SYSTEM_SYNC_DAILY_SECTION__',
-        outlet_id: '__SYSTEM_SYNC__',
-        date: '2026-01-01',
-        shows: dailySec,
-        updated_at: getSeedTs('__SYSTEM_SYNC_DAILY_SECTION__'),
       });
     }
     const maintRecords = StorageService.getMaintenanceRecords();
@@ -5827,6 +3708,7 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
         updated_at: getSeedTs('__SYSTEM_SYNC_LOST_FOUND__'),
       });
     }
+
     if (isWorkerRateLimited() && shouldSkipSupabaseCloud()) {
       return;
     }
@@ -5872,94 +3754,6 @@ async function seedInternalServerFromLocalDevice(): Promise<void> {
       });
     }
 
-    // 6. Self-Heal & Seed Occupancy Records from local manifest / localStorage
-    const occMap = new Map<string, { id: string; outlet_id: string; date: string; rows: any[]; updated_at: string }>();
-    try {
-      const manRaw = localStorage.getItem('cinema_xxi_occupancy_manifest');
-      if (manRaw) {
-        const man = JSON.parse(manRaw);
-        Object.values(man).forEach((entry: any) => {
-          if (entry && entry.outletId && entry.date) {
-            const normDate = StorageService.normalizeDateStr(String(entry.date));
-            if (/^20(0\d|1\d)-/.test(normDate)) return;
-            const rows = Array.isArray(entry.data)
-              ? entry.data
-              : Array.isArray(entry.rows)
-              ? entry.rows
-              : [];
-            if (rows.length > 0) {
-              const id = `${entry.outletId}_${normDate}`;
-              occMap.set(id, {
-                id,
-                outlet_id: entry.outletId,
-                date: normDate,
-                rows,
-                updated_at: entry.updatedAt || new Date().toISOString(),
-              });
-              // Restore primary localStorage key if it was previously wiped to "[]"
-              const key1 = `cinema_xxi_occupancy_records_${entry.outletId}_${normDate}`;
-              const curRaw = localStorage.getItem(key1);
-              if (!curRaw || curRaw === '[]') {
-                try {
-                  localStorage.setItem(key1, JSON.stringify(rows));
-                } catch {
-                  // ignore
-                }
-              }
-            }
-          }
-        });
-      }
-    } catch {
-      // ignore
-    }
-
-    try {
-      Object.keys(localStorage).forEach((k) => {
-        if (k.startsWith('cinema_xxi_occupancy_records_')) {
-          const keyBody = k.replace('cinema_xxi_occupancy_records_', '');
-          const underscoreIdx = keyBody.lastIndexOf('_');
-          if (underscoreIdx > 0) {
-            const outletId = keyBody.substring(0, underscoreIdx);
-            const normDate = StorageService.normalizeDateStr(keyBody.substring(underscoreIdx + 1));
-            if (/^20(0\d|1\d)-/.test(normDate)) return;
-            const id = `${outletId}_${normDate}`;
-            if (!occMap.has(id)) {
-              const raw = localStorage.getItem(k);
-              if (raw && raw !== '[]') {
-                try {
-                  const parsed = JSON.parse(raw);
-                  const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.rows) ? parsed.rows : [];
-                  if (rows.length > 0) {
-                    occMap.set(id, {
-                      id,
-                      outlet_id: outletId,
-                      date: normDate,
-                      rows,
-                      updated_at: '2020-01-01T00:00:00.000Z',
-                    });
-                  }
-                } catch {
-                  // ignore
-                }
-              }
-            }
-          }
-        }
-      });
-    } catch {
-      // ignore
-    }
-
-    if (occMap.size > 0) {
-      const occList = Array.from(occMap.values());
-      const client = getSupabase();
-      if (client) {
-        await client.from('cinema_occupancy').upsert(occList, { onConflict: 'id' });
-      }
-      StorageService.broadcastChange('occupancy');
-      StorageService.broadcastChange('movies');
-    }
   } catch {
     // ignore
   }
@@ -6245,11 +4039,7 @@ function handleRealtimeRowTrigger(
   }
   if (
     rowId === '__SYSTEM_SYNC_USERS__' ||
-    rowId === '__SYSTEM_SYNC_FILM_GENRES__' ||
-    rowId === '__SYSTEM_SYNC_ADMINISTRATION__' ||
-    rowId === '__SYSTEM_SYNC_BOPO__' ||
     rowId === '__SYSTEM_SYNC_LOST_FOUND__' ||
-    rowId === '__SYSTEM_SYNC_WAREHOUSE__' ||
     rowId === '__SYSTEM_SYNC_MAINTENANCE__' ||
     rowId === '__SYSTEM_SYNC_DAILY_QUOTES__' ||
     rowId === '__SYSTEM_SYNC_IOT_MONITORING__' ||
@@ -6260,48 +4050,12 @@ function handleRealtimeRowTrigger(
     scheduleDebouncedRealtimeMerge(`add_${rowId}`, () => mergeRemoteAdditionalModulesToLocal([rowId]));
     return;
   }
-  if (rowId === '__SYSTEM_SYNC_EMPLOYEES__' || rowId === '__SYSTEM_SYNC_DELETED_EMPLOYEES__') {
-    scheduleDebouncedRealtimeMerge('employees', () => mergeRemoteEmployeesToLocal());
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_EMPLOYEE_KPIS__') {
-    scheduleDebouncedRealtimeMerge('kpis', () => mergeRemoteEmployeeKpisToLocal());
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_BAKING_SALES__') {
-    scheduleDebouncedRealtimeMerge('baking', () => mergeRemoteBakingSalesToLocal());
-    return;
-  }
   if (rowId === '__SYSTEM_SYNC_INSPECTIONS_DELTA__') {
     scheduleDebouncedRealtimeMerge('inspections_delta', () => mergeRemoteInspectionsToLocal(true));
     return;
   }
   if (rowId === '__SYSTEM_SYNC_INSPECTIONS__') {
     scheduleDebouncedRealtimeMerge('inspections', () => mergeRemoteInspectionsToLocal(false));
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_SDM_PERFORMANCE__') {
-    scheduleDebouncedRealtimeMerge('sdm_perf', () => mergeRemoteCashierPerformanceToLocal());
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_SDM_PRODUCTS__') {
-    scheduleDebouncedRealtimeMerge('sdm_prod', () => mergeRemoteCashierProductsToLocal());
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_DAILY_SECTION__') {
-    scheduleDebouncedRealtimeMerge('daily_sec', () => mergeRemoteDailySectionSalesToLocal());
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_DAILY_SALES_DELTA__') {
-    scheduleDebouncedRealtimeMerge('daily_sales_delta', () => mergeRemoteSalesToLocal(true));
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_DAILY_SALES__') {
-    scheduleDebouncedRealtimeMerge('daily_sales', () => mergeRemoteSalesToLocal(false));
-    return;
-  }
-  if (rowId === '__SYSTEM_SYNC_OCCUPANCY__') {
-    scheduleDebouncedRealtimeMerge('occupancy', () => mergeRemoteOccupancyToLocal());
     return;
   }
 }
@@ -6403,43 +4157,6 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
   window.addEventListener('focus', handleFocus);
   window.addEventListener('online', handleOnline);
 
-  const applyRealtimeOccupancyUpdate = (outletIdRaw: string, dateRaw: string, rows: any[], updatedAt?: string) => {
-    if (!outletIdRaw || !dateRaw || !Array.isArray(rows) || rows.length === 0) return;
-    const outletId = String(outletIdRaw);
-    const date = StorageService.normalizeDateStr(String(dateRaw));
-    if (/^20(0\d|1\d)-/.test(date)) return;
-    if (isEchoFromOwnWrite(`${outletId}_${date}`, updatedAt)) return;
-
-    StorageService.cacheOccupancyInMemory(outletId, date, rows);
-
-    const key1 = `cinema_xxi_occupancy_records_${outletId}_${date}`;
-    const key2 = `cinema_xxi_occupancy_${outletId}_${date}`;
-    const serialized = JSON.stringify(rows);
-    safeSetLocalStorageItem(key1, serialized);
-    safeSetLocalStorageItem(key2, serialized);
-    try {
-      const manRaw = safeGetLocalStorageItem('cinema_xxi_occupancy_manifest');
-      const parsedMan = manRaw ? JSON.parse(manRaw) : {};
-      const man = parsedMan && typeof parsedMan === 'object' && !Array.isArray(parsedMan) ? parsedMan : {};
-      if (!man[outletId] || !Array.isArray(man[outletId])) man[outletId] = [];
-      if (!man[outletId].includes(date)) {
-        man[outletId].push(date);
-      }
-      man[`${outletId}_${date}`] = {
-        outletId,
-        date,
-        data: rows,
-        updatedAt: updatedAt || new Date().toISOString(),
-      };
-      safeSetLocalStorageItem('cinema_xxi_occupancy_manifest', JSON.stringify(man));
-    } catch {
-      // ignore
-    }
-    StorageService.syncOccupancyToMovieHistory(outletId, date, rows);
-    StorageService.broadcastChange('occupancy');
-    StorageService.broadcastChange('movies');
-  };
-
   // 2. Internal Server Sync Engine Real-Time Stream (aktif di Cloud Run, Render, Railway, VPS, AI Studio; skip di workers.dev / pages.dev)
   let eventSource: EventSource | null = null;
   const hostName = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
@@ -6469,8 +4186,6 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
             updated_at: msg.updated_at,
             shows: msg.shows,
           });
-        } else if (msg.table === 'cinema_occupancy' && msg.outlet_id && msg.date) {
-          applyRealtimeOccupancyUpdate(msg.outlet_id, msg.date, msg.rows, msg.updated_at);
         }
       } catch {
           // ignore parse errors
@@ -6619,32 +4334,11 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
         );
     }
 
-    // 3c. Tabel asli public.cinema_occupancy
-    channel = channel
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'cinema_occupancy',
-          ...(isOutletScoped ? { filter: `outlet_id=eq.${normOutletId}` } : {}),
-        },
-        (payload: any) => {
-          if (payload.new && payload.new.outlet_id && payload.new.date) {
-            applyRealtimeOccupancyUpdate(
-              payload.new.outlet_id,
-              payload.new.date,
-              payload.new.rows,
-              payload.new.updated_at
-            );
-          }
-        }
-      )
-      .subscribe((status: string) => {
-        if (status === 'SUBSCRIBED') {
-          pullAllRemoteToLocal(false);
-        }
-      });
+    channel = channel.subscribe((status: string) => {
+      if (status === 'SUBSCRIBED') {
+        pullAllRemoteToLocal(false);
+      }
+    });
 
     // Heartbeat delta check ringan HANYA saat tab aktif/terlihat (90s di preview / 60s di produksi)
     const intervalId = setInterval(() => {
@@ -6705,18 +4399,13 @@ export function setupSupabaseRealtimeSync(options?: RealtimeSyncOptions): () => 
  */
 export async function uploadAllLocalToSupabase(): Promise<{
   success: boolean;
-  salesCount: number;
-  occupancyCount: number;
   inspectionCount: number;
-  employeeCount?: number;
   error?: string;
 }> {
   const client = getSupabase();
   if (!client) {
     return {
       success: false,
-      salesCount: 0,
-      occupancyCount: 0,
       inspectionCount: 0,
       error: 'Supabase belum terhubung.',
     };
@@ -6727,69 +4416,7 @@ export async function uploadAllLocalToSupabase(): Promise<{
     await syncOutletsAndAreasToSupabase();
     await syncAdditionalModulesToSupabase();
 
-    // 1. Upload Data Sales (1 Request Batch)
-    const allSales = StorageService.getDailySales();
-    const userSales = allSales.filter(
-      (s) =>
-        s.isMigrated === false &&
-        !String(s.id || '').startsWith('mig_') &&
-        !StorageService.isStaticUneditedSalesRecord(s)
-    );
-    let salesCount = 0;
-    if (userSales.length > 0) {
-      const ok = await syncSalesToSupabase(userSales);
-      if (ok) salesCount = userSales.length;
-    }
-
-    // 2. Upload Baking Sales (1 Request Batch)
-    const bakingSales = StorageService.getBakingSales();
-    if (bakingSales.length > 0) {
-      await syncBakingSalesToSupabase(bakingSales);
-    }
-
-    // 3. Upload Occupancy Records dalam 1 Batch Request (Bukan loop satu-satu!)
-    let occupancyCount = 0;
-    const occupancyPayloads = new Map<string, any>();
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith('cinema_xxi_occupancy_')) {
-        const cleanKey = k.replace(/^cinema_xxi_occupancy_(records_)?/, '');
-        if (cleanKey === 'manifest') continue;
-        const parts = cleanKey.split('_');
-        const date = parts.pop() || '';
-        let outletId = parts.join('_');
-        if (outletId.startsWith('records_')) {
-          outletId = outletId.replace(/^records_/, '');
-        }
-        const raw = localStorage.getItem(k);
-        if (raw && outletId && date) {
-          try {
-            const parsed = JSON.parse(raw);
-            const rows = Array.isArray(parsed) ? parsed : parsed.rows || [];
-            if (rows.length > 0) {
-              const id = `${outletId}_${date}`;
-              occupancyPayloads.set(id, {
-                id,
-                outlet_id: outletId,
-                date,
-                rows,
-                updated_at: nowIso,
-              });
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
-
-    if (occupancyPayloads.size > 0) {
-      const batchOcc = Array.from(occupancyPayloads.values());
-      await client.from('cinema_occupancy').upsert(batchOcc, { onConflict: 'id' });
-      occupancyCount = batchOcc.length;
-    }
-
-    // 4. Upload Inspections dalam 1 Single Batch Request (Pruned to 14 hari terakhir)
+    // Upload Inspections dalam 1 Single Batch Request (Pruned to 14 hari terakhir)
     let inspectionCount = 0;
     const inspections = StorageService.getInspections();
     const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -6809,42 +4436,13 @@ export async function uploadAllLocalToSupabase(): Promise<{
       if (!insErr) inspectionCount = activeInspections.length;
     }
 
-    // 5. Upload Data Karyawan, KPI, dan SDM (Masing-masing 1 Batch Request)
-    const employees = StorageService.getEmployees();
-    let employeeCount = 0;
-    if (employees.length > 0) {
-      const okEmp = await syncEmployeesToSupabase(employees);
-      if (okEmp) employeeCount = employees.length;
-    }
-    const employeeKpis = StorageService.getEmployeeKpis();
-    if (employeeKpis.length > 0) {
-      await syncEmployeeKpisToSupabase(employeeKpis);
-    }
-    const sdmPerf = StorageService.getCashierDailyPerformanceAll();
-    if (sdmPerf.length > 0) {
-      await syncCashierPerformanceToSupabase(sdmPerf);
-    }
-    const sdmProd = StorageService.getCashierMonthlyProductsAll();
-    if (sdmProd.length > 0) {
-      await syncCashierProductsToSupabase(sdmProd);
-    }
-    const dailySec = StorageService.getDailySectionSalesAll();
-    if (dailySec.length > 0) {
-      await syncDailySectionSalesToSupabase(dailySec);
-    }
-
     return {
       success: true,
-      salesCount,
-      occupancyCount,
       inspectionCount,
-      employeeCount,
     };
   } catch (err: any) {
     return {
       success: false,
-      salesCount: 0,
-      occupancyCount: 0,
       inspectionCount: 0,
       error: err.message,
     };
@@ -6875,7 +4473,7 @@ export async function syncConfigToSupabase(config: any): Promise<boolean> {
 }
 
 /**
- * Tarik Global Config dari Supabase dan simpan ke Local Storage jika ada API Key baru
+ * Tarik Global Config dari Supabase ke Local Storage
  */
 export async function mergeRemoteConfigToLocal(): Promise<boolean> {
   const client = getSupabase();
@@ -6896,20 +4494,6 @@ export async function mergeRemoteConfigToLocal(): Promise<boolean> {
     }
 
     if (data && data.config) {
-      const remoteConfig = data.config;
-      const currentConfig = StorageService.getConfig();
-
-      let changed = false;
-      if (remoteConfig.mistralApiKey && remoteConfig.mistralApiKey !== currentConfig.mistralApiKey) {
-        currentConfig.mistralApiKey = remoteConfig.mistralApiKey;
-        currentConfig.ocrProvider = 'mistral';
-        changed = true;
-      }
-
-      if (changed) {
-        safeSetLocalStorageItem('cinema_xxi_config', JSON.stringify(currentConfig));
-        StorageService.broadcastChange('config');
-      }
       return true;
     }
   } catch {

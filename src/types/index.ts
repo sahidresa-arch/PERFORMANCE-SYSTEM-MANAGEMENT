@@ -32,59 +32,6 @@ export interface Outlet {
   studios?: { name: string; capacity: number }[];
 }
 
-export interface ShowSaleInput {
-  showNumber: number; // 1 to 5
-  omsetCinema: number;
-  omsetFnB: number;
-  bill: number;
-  penonton: number;
-  updatedAt?: string;
-  isFilled: boolean;
-  isLocked?: boolean;
-}
-
-export interface DailySalesRecord {
-  id: string;
-  outletId: string;
-  date: string; // YYYY-MM-DD
-  shows: ShowSaleInput[];
-  notes?: string;
-  isMigrated?: boolean;
-  updatedAt?: string;
-}
-
-export interface ComputedShowMetrics {
-  omsetCinema: number;
-  omsetFnB: number;
-  totalOmset: number;
-  bill: number;
-  penonton: number;
-  dayaSerap: number; // %
-  head: number; // SPH (Rp)
-  at: number; // Avg Transaksi (Rp)
-  targetHead: number;
-  achievement: number; // %
-  selisih: number; // Rp
-  gboPercent: number; // %
-}
-
-export interface BakingProduct {
-  id: number;
-  name: string;
-  unit: string; // PCS, BTL, TPIS
-  targetDefault: number;
-}
-
-export interface BakingSaleRecord {
-  id: string;
-  outletId: string;
-  year: number;
-  month: number; // 1 to 12
-  dailySales: { [day: number]: { [productId: number]: number } };
-  productTargets: { [productId: number]: number };
-  updatedAt?: string;
-}
-
 export interface ToiletChecklist {
   bau: 'B' | 'K' | 'R' | '-' | '';
   lantai: 'B' | 'K' | 'R' | '-' | '';
@@ -189,92 +136,12 @@ export interface ToiletDamageHistoryRecord {
   updatedAt: string;
 }
 
-export interface StudioOccupancyShow {
-  studioName: string;
-  capacity: number;
-  shows: { [showNum: number]: number }; // penonton per show 1-6
-  notes?: string;
-}
-
-export interface StudioOccupancyRecord {
-  id: string;
-  outletId: string;
-  date: string;
-  studios: StudioOccupancyShow[];
-}
-
-export interface MovieScreeningRecord {
-  id: string;
-  outletId: string;
-  date: string;
-  studioName: string;
-  movieTitle: string;
-  genre: 'Action' | 'Drama' | 'Horror' | 'Comedy' | 'Family' | 'Religion' | 'Animation' | 'Thriller' | 'Romance' | 'Sci-Fi' | 'Adventure' | 'Fantasy' | 'Biography';
-  capacity: number;
-  shows: { [showNum: number]: number }; // show 1-6 penonton
-}
-
 export interface SystemConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
   supabaseConnected: boolean;
   egressFreeMode?: boolean;
-  mistralApiKey: string;
-  ocrProvider: 'gemini' | 'mistral';
   activeTheme: 'gold_dark' | 'fresh_light';
-}
-
-export interface OutletAdministrationRecord {
-  id: string;
-  outletId: string;
-  month: string; // YYYY-MM
-  cogs: number;
-  adjustment: number;
-  spoil: number;
-  waste: number;
-  usage: number;
-  updatedAt?: string;
-}
-
-export interface BopoRecord {
-  id: string;
-  outletId: string; // 'ALL' or specific outlet id
-  month: string; // YYYY-MM
-  pendapatanTiket: number;
-  pendapatanFnb: number;
-  pendapatanLain: number;
-  biayaGaji: number;
-  biayaSewa: number;
-  biayaUtilitas: number;
-  biayaMarketing: number;
-  biayaPemeliharaan: number;
-  biayaLainnya: number;
-  updatedAt?: string;
-}
-
-export interface Employee {
-  id: string;
-  nik: string;
-  name: string;
-  jabatan: string;
-  divisi: 'Cinema' | 'F&B' | 'Kasir' | 'Teknisi' | 'Cleaning' | 'Admin' | 'Manager';
-  outletId: string;
-  gender: 'L' | 'P';
-  tanggalLahir?: string; // YYYY-MM-DD
-  statusKerja: 'Tetap' | 'Kontrak' | 'Freelance' | 'Probation' | 'Magang' | 'Resign' | 'Terminate';
-  tanggalKontrak: string; // YYYY-MM-DD
-  habisKontrak: string; // YYYY-MM-DD
-  phone: string;
-  photoUrl?: string;
-}
-
-export interface EmployeeKpiRecord {
-  id: string;
-  employeeId: string;
-  month: string; // YYYY-MM
-  score: number; // 0 - 100
-  notes: string;
-  gradedBy: string;
 }
 
 export interface LostAndFoundRecord {
@@ -294,137 +161,6 @@ export interface LostAndFoundRecord {
   claimedIdentity?: string;
   claimedDate?: string;
   notes?: string;
-}
-
-export interface WarehouseItem {
-  id: string;
-  outletId: string;
-  code?: string; // Kode Barang (e.g., BRG-001)
-  name: string;
-  unit: string;
-  initialStock: number; // Saldo Awal Gudang
-  initialFloorStock?: number; // Saldo Awal Stock Harian Depan (Floor)
-  minStock: number;
-  category?: string;
-  notes?: string;
-  updatedAt?: string;
-}
-
-export interface StockTransaction {
-  id: string;
-  outletId: string;
-  itemId: string;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:mm
-  location?: 'warehouse' | 'floor'; // 'warehouse' = Kartu Stock Gudang, 'floor' = Stock Harian Depan
-  type: 'IN' | 'OUT';
-  qty: number;
-  referenceNo?: string;
-  notes: string;
-  createdBy: string;
-  linkedTxId?: string; // Auto-transfer link between Gudang OUT and Floor IN
-}
-
-export interface StockOpnameItemResult {
-  itemId: string;
-  itemCode?: string;
-  itemName: string;
-  category?: string;
-  unit: string;
-  systemStock: number; // Total system (warehouse + floor)
-  physicalStock: number; // Total physical (warehouse + floor)
-  difference: number; // Total diff
-  warehouseInitial?: number;
-  warehouseIn?: number;
-  warehouseOut?: number;
-  warehouseSystemStock?: number;
-  warehousePhysicalStock?: number;
-  warehouseDiff?: number;
-  floorInitial?: number;
-  floorIn?: number;
-  floorOut?: number;
-  floorSystemStock?: number;
-  floorPhysicalStock?: number;
-  floorDiff?: number;
-  reason?: string;
-}
-
-export interface StockOpnameHistory {
-  id: string;
-  outletId: string;
-  periodMonth?: string; // YYYY-MM
-  date: string; // YYYY-MM-DD
-  time: string; // HH:mm
-  performedBy: string;
-  items: StockOpnameItemResult[];
-  notes?: string;
-  autoAdjusted?: boolean;
-}
-
-export interface StockOpnameDraftEntry {
-  warehousePhysical?: string;
-  floorPhysical?: string;
-  reason?: string;
-}
-
-export interface CashierShowSaleInput {
-  showNumber: number; // 1 to 5
-  omsetCinema: number;
-  omsetFnB: number; // Total F&B (omsetOffline + omsetMolling)
-  omsetOffline?: number;
-  omsetMolling?: number;
-  bill: number;
-  penonton: number; // Auto-synced from Outlet DailySalesRecord
-  updatedAt?: string;
-  isFilled: boolean;
-  isLocked?: boolean;
-}
-
-export interface CashierDailyPerformanceRecord {
-  id: string; // `${outletId}_${cashierId}_${date}`
-  outletId: string;
-  cashierId: string;
-  cashierName: string;
-  cashierNik?: string;
-  date: string; // YYYY-MM-DD
-  shows: CashierShowSaleInput[];
-  notes?: string;
-  updatedAt?: string;
-}
-
-export interface CashierProductItem {
-  id: string;
-  name: string;
-  unit: string; // PCS, CUP, BOX, COMBO, dll
-  category?: string;
-}
-
-export interface CashierMonthlyProductRecord {
-  id: string; // `${outletId}_${cashierId}_${year}_${month}`
-  outletId: string;
-  cashierId: string;
-  cashierName: string;
-  year: number;
-  month: number; // 1 to 12
-  items: CashierProductItem[];
-  dailySales: { [day: number]: { [itemId: string]: number } };
-  updatedAt?: string;
-}
-
-export interface DailySectionSalesRecord {
-  id: string; // `${outletId}_${date}`
-  outletId: string;
-  date: string; // YYYY-MM-DD
-  omsetCafeBox: number;
-  cafeBoxCashierId?: string;
-  cafeBoxCashierName?: string;
-  omsetGerobak: number;
-  omsetDelivery: number;
-  omsetGofood: number;
-  omsetGrabfood: number;
-  omsetShopeefood: number;
-  notes?: string;
-  updatedAt?: string;
 }
 
 export type MaintenanceCategory =
@@ -501,7 +237,7 @@ export interface IotSensorDevice {
   roomType: IotRoomType;
   connectionType: 'wifi' | 'ethernet';
   sensorModel: string; // e.g. "ESP32 + SHT31"
-  occupancyOverridePct?: number | null; // Optional test/manual override % for studio SOP check; null = auto from Rekap Okupansi
+  occupancyOverridePct?: number | null; // Optional test/manual override % for studio SOP check
   notes?: string;
   lastTemperature?: number | null;
   lastHumidity?: number | null; // Monitored & displayed specifically for 'projector'
@@ -528,4 +264,3 @@ export interface IotTelemetryReading {
   isHumidityWithinSop?: boolean | null;
   recordedAt: string;
 }
-
