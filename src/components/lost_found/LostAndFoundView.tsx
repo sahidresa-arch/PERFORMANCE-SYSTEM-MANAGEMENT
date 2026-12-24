@@ -1,7 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { User, LostAndFoundRecord } from '../../types';
 import { StorageService } from '../../lib/storage';
 import { INITIAL_AREAS } from '../../lib/constants';
+import {
+  APAR_EXTRA_OUTLETS,
+  EXTRA_MAINTENANCE_AREAS,
+  compareOutletsPairedOrder,
+  resolveMigratedOutletId,
+} from '../../lib/data/aparExtraOutlets';
 import {
   PackageSearch,
   Plus,
@@ -48,15 +54,45 @@ export const LostAndFoundView: React.FC<LostAndFoundViewProps> = ({
     StorageService.getLostAndFoundRecords()
   );
 
-  const outlets = StorageService.getOutlets();
-  const areas = INITIAL_AREAS;
+  const areas = useMemo(() => {
+    const baseAreas = [...INITIAL_AREAS];
+    EXTRA_MAINTENANCE_AREAS.forEach((ea) => {
+      if (
+        !baseAreas.some(
+          (a) => a.id === ea.id || a.name.trim().toUpperCase() === ea.name.trim().toUpperCase()
+        )
+      ) {
+        baseAreas.push(ea);
+      }
+    });
+    return baseAreas;
+  }, []);
+
+  const outlets = useMemo(() => {
+    const base = StorageService.getOutlets();
+    const merged = [...base];
+    const seenIds = new Set(base.map((o) => resolveMigratedOutletId(o.id)));
+    const seenNames = new Set(base.map((o) => (o.name || '').trim().toUpperCase()));
+    APAR_EXTRA_OUTLETS.forEach((extra) => {
+      const normId = resolveMigratedOutletId(extra.id);
+      const upper = (extra.name || '').trim().toUpperCase();
+      if (!seenIds.has(normId) && !seenNames.has(upper)) {
+        seenIds.add(normId);
+        seenNames.add(upper);
+        merged.push(extra);
+      }
+    });
+    return merged.sort(compareOutletsPairedOrder);
+  }, []);
 
   const isManagerOrCleaner =
     (currentUser?.role === 'manager' || currentUser?.role === 'cleaner') &&
     currentUser?.outletId;
 
   const filteredOutlets = outlets.filter((o) => {
-    if (isManagerOrCleaner) return o.id === currentUser.outletId;
+    if (isManagerOrCleaner) {
+      return resolveMigratedOutletId(o.id) === resolveMigratedOutletId(currentUser.outletId);
+    }
     return true;
   });
 

@@ -839,6 +839,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           reloadInspections();
           reloadToiletAssets();
           reloadDamageHistory();
+          reloadHiddenOutlets();
           refreshPendingSyncCount();
         } finally {
           setIsSyncingLive(false);
@@ -3277,6 +3278,13 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           showDriveButton={roleStr === 'admin'}
           driveConfigured={driveConfigStatus.configured}
           onOpenDriveSetup={() => setIsDriveSetupOpen(true)}
+          canManageOutlets={canManageInspectionOutlets}
+          hiddenOutletsCount={hiddenOutletsList.length}
+          onOpenManageOutlets={() => {
+            setManageOutletTab(hiddenOutletsList.length > 0 ? 'hidden' : 'active');
+            setManageOutletSearch('');
+            setIsManageOutletsModalOpen(true);
+          }}
         />
       )}
 
@@ -4767,10 +4775,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 </span>
                 <div className="min-w-0">
                   <h3 className="text-sm font-black text-slate-900">
-                    Kelola Daftar Outlet Inspeksi Toilet
+                    Kelola Daftar Outlet Card Inspection
                   </h3>
                   <p className="text-[11px] font-semibold text-slate-600">
-                    Berlaku untuk Dashboard Higienitas &amp; Form Inspeksi Toilet (data Sales tetap aman)
+                    Saling terhubung untuk Dashboard Higienitas, Form Inspeksi Toilet &amp; Data Aset Toilet
                   </p>
                 </div>
               </div>

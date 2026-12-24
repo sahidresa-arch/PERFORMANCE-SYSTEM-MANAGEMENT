@@ -2599,6 +2599,17 @@ export const MIGRATED_AREA_EXTRA_OUTLETS: Outlet[] = [
     ],
   },
   {
+    id: 'apar-extra-premiere-solo-paragon-xxi',
+    name: 'PREMIERE SOLO PARAGON XXI',
+    areaId: 'area-jawa-tengah-2',
+    targetHead: 0,
+    umr: 0,
+    class: 'B',
+    address: '',
+    openingDate: '2013-12-06',
+    studios: [{ name: 'Studio 1', capacity: 40 }],
+  },
+  {
     id: 'apar-extra-cafe-solo-square',
     name: 'CAFE SOLO SQUARE',
     areaId: 'area-jawa-tengah-2',

@@ -23,6 +23,7 @@ import {
   MapPin,
   Plus,
   Search,
+  Settings2,
   Sparkles,
   Wrench,
 } from 'lucide-react';
@@ -38,6 +39,9 @@ interface ToiletAssetsViewProps {
   showDriveButton?: boolean;
   driveConfigured?: boolean;
   onOpenDriveSetup?: () => void;
+  canManageOutlets?: boolean;
+  hiddenOutletsCount?: number;
+  onOpenManageOutlets?: () => void;
 }
 
 const getCategoryTotal = (cat?: ToiletAssetCategoryData): number => {
@@ -99,6 +103,9 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
   showDriveButton = false,
   driveConfigured = false,
   onOpenDriveSetup,
+  canManageOutlets = false,
+  hiddenOutletsCount = 0,
+  onOpenManageOutlets,
 }) => {
   const [selectedAreaId, setSelectedAreaId] = useState<string>(() => {
     try {
@@ -837,6 +844,23 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
           <option value={100}>100 / hal</option>
           <option value={9999}>Semua ({filteredOutlets.length})</option>
         </select>
+
+        {canManageOutlets && onOpenManageOutlets && (
+          <button
+            type="button"
+            onClick={onOpenManageOutlets}
+            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-purple-50 hover:border-purple-400 text-slate-700 hover:text-purple-900 text-xs font-extrabold transition cursor-pointer shadow-2xs whitespace-nowrap"
+            title="Atur daftar outlet yang tampil di Dashboard Higienitas, Form Inspeksi & Data Aset Toilet"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>Kelola Outlet</span>
+            {hiddenOutletsCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-black">
+                {hiddenOutletsCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Structured Spreadsheet Table */}
