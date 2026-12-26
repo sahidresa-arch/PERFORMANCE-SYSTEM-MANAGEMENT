@@ -170,6 +170,10 @@ const PHOTO_TRIAL_OUTLET_IDS = new Set([
   'apar-extra-premiere-alam-sutera-xxi',
   'apar-extra-imax-alam-sutera-xxi',
   'the-park-sawangan-xxi',
+  'ciplaz-parung-xxi',
+  'deluxe-ciplaz-parung-xxi',
+  'apar-extra-ciplaz-parung-xxi',
+  'apar-extra-deluxe-ciplaz-parung-xxi',
 ]);
 
 const isPhotoTrialOutlet = (
@@ -183,7 +187,8 @@ const isPhotoTrialOutlet = (
     PHOTO_TRIAL_OUTLET_IDS.has(rawId) ||
     PHOTO_TRIAL_OUTLET_IDS.has(migratedId) ||
     upperName.includes('ALAM SUTERA') ||
-    upperName.includes('THE PARK SAWANGAN')
+    upperName.includes('THE PARK SAWANGAN') ||
+    upperName.includes('CIPLAZ PARUNG')
   );
 };
 
