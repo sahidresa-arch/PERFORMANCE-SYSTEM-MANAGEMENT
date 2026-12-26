@@ -3607,8 +3607,10 @@ export async function pullAllRemoteToLocal(forceFull = false): Promise<void> {
         } else {
           tasks.push(mergeRemoteInspectionsToLocal(false));
         }
+        tasks.push(mergeRemoteInspectionsForDateToLocal(todayStr, true));
       } else if (changedIds.has('__SYSTEM_SYNC_INSPECTIONS_DELTA__')) {
         tasks.push(mergeRemoteInspectionsToLocal(true));
+        tasks.push(mergeRemoteInspectionsForDateToLocal(todayStr, true));
       }
     }
 
