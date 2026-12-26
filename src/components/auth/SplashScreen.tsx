@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { User } from '../../types';
-import { Film, Sparkles, ShieldCheck, Clapperboard } from 'lucide-react';
+import { Film, ShieldCheck, Clapperboard } from 'lucide-react';
 
 interface SplashScreenProps {
   user: User;
@@ -105,7 +105,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ user, onComplete }) 
           initial={{ y: 18, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ duration: 0.55, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
-          className="flex items-baseline justify-center space-x-2.5 mb-2"
+          className="flex items-baseline justify-center space-x-2.5 mb-7"
         >
           <span className="font-cinema-script text-5xl sm:text-6xl text-[#FEF08A] drop-shadow-[0_2px_16px_rgba(250,204,21,0.4)]">
             Cinema
@@ -113,18 +113,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ user, onComplete }) 
           <span className="font-cinema-serif text-4xl sm:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-b from-[#FFFBEB] via-[#FACC15] to-[#D97706] tracking-wider drop-shadow-sm">
             XXI
           </span>
-        </motion.div>
-
-        {/* Area Subtitle Pill */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.45, delay: 0.35 }}
-          className="inline-flex items-center space-x-2 px-4 py-1 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold tracking-widest uppercase mb-7 shadow-sm"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          <span>AREA BOGOR 1 & DEPOK — BOGOR 2</span>
-          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
         </motion.div>
 
         {/* VIP User Welcome Pass Card */}
