@@ -101,12 +101,30 @@ function sortAndBoundInspectionShows(shows: any[], isDelta: boolean): any[] {
   return baseList.slice(-maxItems);
 }
 
+const stripWanitaUrinoirAssetItem = (item: any): any => {
+  if (!item || typeof item !== 'object') return item;
+  if (!item.wanita || typeof item.wanita !== 'object') return item;
+  if (!Object.prototype.hasOwnProperty.call(item.wanita, 'urinoir')) return item;
+  const { urinoir: _removed, ...cleanWanita } = item.wanita;
+  return {
+    ...item,
+    wanita: cleanWanita,
+  };
+};
+
 function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
+  const rawRowId = String(incomingRow?.id || existingRow?.id || '');
   if (!existingRow || !Array.isArray(existingRow.shows) || !Array.isArray(incomingRow.shows)) {
+    if (rawRowId === '__SYSTEM_SYNC_TOILET_ASSETS__' && Array.isArray(incomingRow?.shows)) {
+      return {
+        ...incomingRow,
+        shows: incomingRow.shows.map(stripWanitaUrinoirAssetItem),
+      };
+    }
     return incomingRow;
   }
 
-  const rowId = String(incomingRow.id || existingRow.id || '');
+  const rowId = rawRowId;
   const bestUpdatedAt = isNewerOrEqualIso(incomingRow.updated_at, existingRow.updated_at)
     ? incomingRow.updated_at
     : existingRow.updated_at;
@@ -194,13 +212,15 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
 
   if (MERGE_BY_ID_ROWS.has(rowId) || isPerDateInspRow) {
     const mergedMap = new Map<string, any>();
-    for (const item of existingRow.shows) {
+    for (const rawItem of existingRow.shows) {
+      const item = rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' ? stripWanitaUrinoirAssetItem(rawItem) : rawItem;
       const key = getCanonicalKey(item);
       if (key) {
         mergedMap.set(key, item);
       }
     }
-    for (const item of incomingRow.shows) {
+    for (const rawItem of incomingRow.shows) {
+      const item = rowId === '__SYSTEM_SYNC_TOILET_ASSETS__' ? stripWanitaUrinoirAssetItem(rawItem) : rawItem;
       const key = getCanonicalKey(item);
       if (key) {
         const prev = mergedMap.get(key);
@@ -214,14 +234,17 @@ function smartMergeSalesRow(existingRow: any, incomingRow: any): any {
               ? item.wanita
               : prev.wanita;
           const useIncomingMeta = isNewerOrEqualIso(item.updatedAt, prev.updatedAt);
-          mergedMap.set(key, {
-            id: key,
-            outletId: item.outletId || prev.outletId || key,
-            pria: nextPria,
-            wanita: nextWanita,
-            updatedAt: useIncomingMeta ? item.updatedAt : prev.updatedAt,
-            updatedBy: useIncomingMeta ? item.updatedBy || prev.updatedBy : prev.updatedBy || item.updatedBy,
-          });
+          mergedMap.set(
+            key,
+            stripWanitaUrinoirAssetItem({
+              id: key,
+              outletId: item.outletId || prev.outletId || key,
+              pria: nextPria,
+              wanita: nextWanita,
+              updatedAt: useIncomingMeta ? item.updatedAt : prev.updatedAt,
+              updatedBy: useIncomingMeta ? item.updatedBy || prev.updatedBy : prev.updatedBy || item.updatedBy,
+            })
+          );
           continue;
         }
         const incomingTs = item.updatedAt || incomingRow.updated_at;
@@ -587,6 +610,12 @@ async function d1HydrateKeys(
           record = JSON.parse(r.value);
         }
         if (record && typeof record === 'object') {
+          if (table === 'cinema_sales' && id === '__SYSTEM_SYNC_TOILET_ASSETS__' && Array.isArray(record.shows)) {
+            record = {
+              ...record,
+              shows: record.shows.map(stripWanitaUrinoirAssetItem),
+            };
+          }
           const existing = store[table][id];
           if (!existing || isNewerOrEqualIso(record.updated_at, existing.updated_at)) {
             store[table][id] =

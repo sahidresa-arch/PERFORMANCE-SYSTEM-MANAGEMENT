@@ -284,7 +284,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
       setBidet(nextBidet);
 
       const customMap: Record<string, boolean> = {};
-      [nextCloset, nextUrinoir, nextWastafel, nextKran].forEach((cat) => {
+      [nextCloset, ...(toiletType === 'Pria' ? [nextUrinoir] : []), nextWastafel, nextKran].forEach((cat) => {
         cat.items.forEach((it) => {
           if (it.brand && !KNOWN_BRAND_SET.has(it.brand)) {
             customMap[it.id] = true;
@@ -317,14 +317,23 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
     else setBidet(updater);
   };
 
-  const alreadyFilledCategories = CATEGORY_META.filter((catMeta) =>
+  const activeCategories = (
+    toiletType === 'Wanita'
+      ? CATEGORY_META.filter((catMeta) => catMeta.key !== 'urinoir')
+      : CATEGORY_META
+  ).map((catMeta, idx) => ({
+    ...catMeta,
+    number: String(idx + 1),
+  }));
+
+  const alreadyFilledCategories = activeCategories.filter((catMeta) =>
     isSavedCategoryComplete(initialData?.[catMeta.key], catMeta.key === 'bidet')
   );
-  const missingCategories = CATEGORY_META.filter(
+  const missingCategories = activeCategories.filter(
     (catMeta) => !isSavedCategoryComplete(initialData?.[catMeta.key], catMeta.key === 'bidet')
   );
   const visibleCategories =
-    mode === 'prompt' && missingCategories.length > 0 ? missingCategories : CATEGORY_META;
+    mode === 'prompt' && missingCategories.length > 0 ? missingCategories : activeCategories;
 
   const handleToggleNone = (key: CategoryKey) => {
     setCatState(key, (prev) => {
@@ -572,7 +581,7 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
 
     onSave({
       closet: resolveSavedCategory('closet'),
-      urinoir: resolveSavedCategory('urinoir'),
+      ...(toiletType === 'Pria' ? { urinoir: resolveSavedCategory('urinoir') } : {}),
       wastafel: resolveSavedCategory('wastafel'),
       kran: resolveSavedCategory('kran'),
       bidet: resolveSavedCategory('bidet'),
@@ -647,8 +656,14 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
                   </>
                 ) : (
                   <>
-                    Jawab 5 pertanyaan aset sanitasi (<strong>Closet</strong>,{' '}
-                    <strong>Urinoir</strong>, <strong>Wastafel</strong>, <strong>Kran</strong>, dan{' '}
+                    Jawab {toiletType === 'Pria' ? '5' : '4'} pertanyaan aset sanitasi (
+                    <strong>Closet</strong>,{' '}
+                    {toiletType === 'Pria' && (
+                      <>
+                        <strong>Urinoir</strong>,{' '}
+                      </>
+                    )}
+                    <strong>Wastafel</strong>, <strong>Kran</strong>, dan{' '}
                     <strong>Jenis Bidet Closet</strong>) untuk <strong>Toilet {toiletType}</strong> di
                     outlet ini. Data akan tersimpan ke menu <strong>Data Aset Toilet</strong>.
                   </>
@@ -670,7 +685,12 @@ export const ToiletAssetModal: React.FC<ToiletAssetModalProps> = ({
             </div>
           ) : (
             <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 text-purple-950 text-xs font-medium">
-              Perbarui data <strong>Closet</strong>, <strong>Urinoir</strong>,{' '}
+              Perbarui data <strong>Closet</strong>,{' '}
+              {toiletType === 'Pria' && (
+                <>
+                  <strong>Urinoir</strong>,{' '}
+                </>
+              )}
               <strong>Wastafel</strong>, <strong>Kran</strong>, dan <strong>Jenis Bidet Closet</strong>{' '}
               untuk <strong>Toilet {toiletType}</strong> pada outlet <strong>{outletName}</strong>.
             </div>

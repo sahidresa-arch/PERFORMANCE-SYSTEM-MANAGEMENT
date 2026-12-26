@@ -95,7 +95,7 @@ export interface ToiletAssetCategoryData {
 
 export interface ToiletAssetSideData {
   closet: ToiletAssetCategoryData;
-  urinoir: ToiletAssetCategoryData;
+  urinoir?: ToiletAssetCategoryData;
   wastafel: ToiletAssetCategoryData;
   kran?: ToiletAssetCategoryData;
   bidet?: ToiletAssetCategoryData;

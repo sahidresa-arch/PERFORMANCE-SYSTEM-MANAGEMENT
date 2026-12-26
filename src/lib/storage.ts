@@ -120,7 +120,10 @@ export function normalizeToiletBrandName(raw: unknown): string {
   return cleaned;
 }
 
-function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAssetSideData | undefined {
+function normalizeToiletAssetSideBrands(
+  side?: ToiletAssetSideData,
+  type?: 'Pria' | 'Wanita'
+): ToiletAssetSideData | undefined {
   if (!side) return side;
   const normCat = (cat?: ToiletAssetCategoryData): ToiletAssetCategoryData | undefined => {
     if (!cat || !Array.isArray(cat.items)) return cat;
@@ -132,14 +135,18 @@ function normalizeToiletAssetSideBrands(side?: ToiletAssetSideData): ToiletAsset
       })),
     };
   };
-  return {
-    ...side,
+  const { urinoir: rawUrinoir, ...restSide } = side;
+  const base: ToiletAssetSideData = {
+    ...restSide,
     closet: normCat(side.closet) || side.closet,
-    urinoir: normCat(side.urinoir) || side.urinoir,
     wastafel: normCat(side.wastafel) || side.wastafel,
     kran: normCat(side.kran),
     bidet: normCat(side.bidet),
   };
+  if (type !== 'Wanita' && rawUrinoir !== undefined) {
+    base.urinoir = normCat(rawUrinoir) || rawUrinoir;
+  }
+  return base;
 }
 
 // Initialize clean data structures
@@ -1999,7 +2006,10 @@ export const StorageService = {
   // =========================================================
   // DATA ASET TOILET (CLOSET, URINOIR, WASTAFEL, KRAN, BIDET PER OUTLET - PRIA & WANITA)
   // =========================================================
-  isToiletAssetSideComplete(side?: ToiletAssetSideData): boolean {
+  isToiletAssetSideComplete(
+    side?: ToiletAssetSideData,
+    type: 'Pria' | 'Wanita' = 'Pria'
+  ): boolean {
     if (!side) return false;
     const isCategoryValid = (cat?: ToiletAssetCategoryData): boolean => {
       if (!cat) return false;
@@ -2017,7 +2027,7 @@ export const StorageService = {
     };
     return (
       isCategoryValid(side.closet) &&
-      isCategoryValid(side.urinoir) &&
+      (type === 'Wanita' || isCategoryValid(side.urinoir)) &&
       isCategoryValid(side.wastafel) &&
       isCategoryValid(side.kran) &&
       isBidetValid(side.bidet)
@@ -2031,31 +2041,51 @@ export const StorageService = {
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
       const map = new Map<string, ToiletAssetRecord>();
+      let cleanedLegacyWanitaUrinoir = false;
+      const cleanupIso = new Date().toISOString();
+
+      const stripLegacyWanitaUrinoir = (side: any): ToiletAssetSideData | undefined => {
+        if (!side) return side;
+        if (Object.prototype.hasOwnProperty.call(side, 'urinoir')) {
+          cleanedLegacyWanitaUrinoir = true;
+          const normalized = normalizeToiletAssetSideBrands(side, 'Wanita');
+          return normalized ? { ...normalized, updatedAt: cleanupIso } : normalized;
+        }
+        return normalizeToiletAssetSideBrands(side, 'Wanita');
+      };
+
       parsed.forEach((rec: any) => {
         if (!rec || !rec.outletId) return;
         const normId = resolveMigratedOutletId(String(rec.outletId));
         const existing = map.get(normId);
+        const hadLegacyWanitaUrinoir = Boolean(
+          rec.wanita && Object.prototype.hasOwnProperty.call(rec.wanita, 'urinoir')
+        );
         if (!existing) {
           map.set(normId, {
             ...rec,
             id: normId,
             outletId: normId,
-            pria: normalizeToiletAssetSideBrands(rec.pria),
-            wanita: normalizeToiletAssetSideBrands(rec.wanita),
+            pria: normalizeToiletAssetSideBrands(rec.pria, 'Pria'),
+            wanita: stripLegacyWanitaUrinoir(rec.wanita),
+            ...(hadLegacyWanitaUrinoir ? { updatedAt: cleanupIso } : {}),
           });
         } else {
           const nextPria = normalizeToiletAssetSideBrands(
             rec.pria && (!existing.pria || (rec.pria.updatedAt || '') >= (existing.pria.updatedAt || ''))
               ? rec.pria
-              : existing.pria
+              : existing.pria,
+            'Pria'
           );
-          const nextWanita = normalizeToiletAssetSideBrands(
+          const chosenWanitaRaw =
             rec.wanita && (!existing.wanita || (rec.wanita.updatedAt || '') >= (existing.wanita.updatedAt || ''))
               ? rec.wanita
-              : existing.wanita
-          );
+              : existing.wanita;
+          const nextWanita = stripLegacyWanitaUrinoir(chosenWanitaRaw);
           const latestTs =
-            (rec.updatedAt || '') >= (existing.updatedAt || '')
+            hadLegacyWanitaUrinoir
+              ? cleanupIso
+              : (rec.updatedAt || '') >= (existing.updatedAt || '')
               ? rec.updatedAt
               : existing.updatedAt;
           map.set(normId, {
@@ -2071,7 +2101,19 @@ export const StorageService = {
           });
         }
       });
-      return Array.from(map.values());
+
+      const result = Array.from(map.values());
+      if (cleanedLegacyWanitaUrinoir) {
+        safeSetLocalStorageItem(KEYS.TOILET_ASSETS, JSON.stringify(result));
+        import('./supabase')
+          .then((m) => {
+            if (typeof (m as any).syncAdditionalModulesToSupabase === 'function') {
+              void (m as any).syncAdditionalModulesToSupabase(['toilet_assets']);
+            }
+          })
+          .catch(() => {});
+      }
+      return result;
     } catch {
       return [];
     }
@@ -2086,8 +2128,8 @@ export const StorageService = {
     const rec = this.getToiletAssetByOutlet(outletId);
     if (!rec) return false;
     return type === 'Pria'
-      ? this.isToiletAssetSideComplete(rec.pria)
-      : this.isToiletAssetSideComplete(rec.wanita);
+      ? this.isToiletAssetSideComplete(rec.pria, 'Pria')
+      : this.isToiletAssetSideComplete(rec.wanita, 'Wanita');
   },
 
   saveToiletAssetSide(
@@ -2101,8 +2143,8 @@ export const StorageService = {
     const nowIso = new Date().toISOString();
     const actor = updatedBy || sideData.updatedBy || 'Cinema Staff';
 
-    const sanitizeCategory = (cat: ToiletAssetCategoryData): ToiletAssetCategoryData => {
-      if (cat.none) {
+    const sanitizeCategory = (cat?: ToiletAssetCategoryData): ToiletAssetCategoryData => {
+      if (!cat || cat.none) {
         return { hasMultipleBrands: false, none: true, items: [] };
       }
       const items = (Array.isArray(cat.items) ? cat.items : [])
@@ -2146,7 +2188,7 @@ export const StorageService = {
 
     const cleanSide: ToiletAssetSideData = {
       closet: sanitizeCategory(sideData.closet),
-      urinoir: sanitizeCategory(sideData.urinoir),
+      ...(type === 'Pria' ? { urinoir: sanitizeCategory(sideData.urinoir) } : {}),
       wastafel: sanitizeCategory(sideData.wastafel),
       kran: sideData.kran ? sanitizeCategory(sideData.kran) : undefined,
       bidet: sideData.bidet ? sanitizeBidetCategory(sideData.bidet) : undefined,

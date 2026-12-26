@@ -272,6 +272,17 @@ function isPreviewBridgeHost(): boolean {
   return isExpressBridgeHost(window.location?.hostname || '');
 }
 
+function stripWanitaUrinoirFromAsset(rec: any): any {
+  if (!rec || typeof rec !== 'object') return rec;
+  if (!rec.wanita || typeof rec.wanita !== 'object') return rec;
+  if (!Object.prototype.hasOwnProperty.call(rec.wanita, 'urinoir')) return rec;
+  const { urinoir: _removed, ...cleanWanita } = rec.wanita;
+  return {
+    ...rec,
+    wanita: cleanWanita,
+  };
+}
+
 function mergeSyncRowObjects(rowA: any, rowB: any): any {
   if (!rowA) return rowB;
   if (!rowB) return rowA;
@@ -319,7 +330,8 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
         return `idx_${idx}`;
       };
       const isToiletAssetsRow = String(newer.id || '') === '__SYSTEM_SYNC_TOILET_ASSETS__';
-      const putItem = (it: any, idx: number) => {
+      const putItem = (rawIt: any, idx: number) => {
+        const it = isToiletAssetsRow ? stripWanitaUrinoirFromAsset(rawIt) : rawIt;
         const k = getKey(it, idx);
         const prev = itemMap.get(k);
         if (!prev) {
@@ -329,10 +341,11 @@ function mergeSyncRowObjects(rowA: any, rowB: any): any {
             it.pria && (!prev.pria || (it.pria.updatedAt || '') >= (prev.pria.updatedAt || ''))
               ? it.pria
               : prev.pria;
-          const nextWanita =
+          const nextWanitaRaw =
             it.wanita && (!prev.wanita || (it.wanita.updatedAt || '') >= (prev.wanita.updatedAt || ''))
               ? it.wanita
               : prev.wanita;
+          const nextWanita = stripWanitaUrinoirFromAsset({ wanita: nextWanitaRaw })?.wanita;
           const itLatest = it.updatedAt || '';
           const prevLatest = prev.updatedAt || '';
           itemMap.set(k, {
@@ -3339,7 +3352,8 @@ export async function mergeRemoteAdditionalModulesToLocal(
           map.set(normId, { ...a, id: normId, outletId: normId });
         }
       });
-      toiletAssetsRow.shows.forEach((ra: any) => {
+      toiletAssetsRow.shows.forEach((rawRa: any) => {
+        const ra = stripWanitaUrinoirFromAsset(rawRa);
         if (!ra || !ra.outletId) return;
         const normId = resolveMigratedOutletId(String(ra.outletId));
         const existing = map.get(normId);
@@ -3361,7 +3375,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
           id: normId,
           outletId: normId,
           pria: nextPria,
-          wanita: nextWanita,
+          wanita: stripWanitaUrinoirFromAsset({ wanita: nextWanita })?.wanita,
           updatedAt: raLatest >= exLatest ? raLatest : exLatest,
           updatedBy: raLatest >= exLatest ? ra.updatedBy || existing.updatedBy : existing.updatedBy || ra.updatedBy,
         });
@@ -3898,7 +3912,8 @@ function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
       map.set(normId, { ...a, id: normId, outletId: normId });
     }
   });
-  shows.forEach((ra: any) => {
+  shows.forEach((rawRa: any) => {
+    const ra = stripWanitaUrinoirFromAsset(rawRa);
     if (!ra || !ra.outletId) return;
     const normId = resolveMigratedOutletId(String(ra.outletId));
     const existing = map.get(normId);
@@ -3920,7 +3935,7 @@ function absorbRealtimeToiletAssets(shows: any[], updatedAt?: string): void {
       id: normId,
       outletId: normId,
       pria: nextPria,
-      wanita: nextWanita,
+      wanita: stripWanitaUrinoirFromAsset({ wanita: nextWanita })?.wanita,
       updatedAt: raLatest >= exLatest ? raLatest : exLatest,
       updatedBy: raLatest >= exLatest ? ra.updatedBy || existing.updatedBy : existing.updatedBy || ra.updatedBy,
     });

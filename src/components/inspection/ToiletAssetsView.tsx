@@ -75,9 +75,15 @@ const formatBidetTypesText = (cat?: ToiletAssetCategoryData): string => {
   return unique.length > 0 ? unique.join(', ') : '-';
 };
 
-const sideMatchesSearch = (side: ToiletAssetSideData | undefined, q: string): boolean => {
+const sideMatchesSearch = (
+  side: ToiletAssetSideData | undefined,
+  q: string,
+  includeUrinoir = true
+): boolean => {
   if (!side) return false;
-  const cats = [side.closet, side.urinoir, side.wastafel, side.kran, side.bidet];
+  const cats = includeUrinoir
+    ? [side.closet, side.urinoir, side.wastafel, side.kran, side.bidet]
+    : [side.closet, side.wastafel, side.kran, side.bidet];
   return cats.some(
     (c) =>
       c &&
@@ -182,8 +188,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
 
       const normId = resolveMigratedOutletId(o.id);
       const rec = assetByOutletId.get(normId);
-      const priaOk = StorageService.isToiletAssetSideComplete(rec?.pria);
-      const wanitaOk = StorageService.isToiletAssetSideComplete(rec?.wanita);
+      const priaOk = StorageService.isToiletAssetSideComplete(rec?.pria, 'Pria');
+      const wanitaOk = StorageService.isToiletAssetSideComplete(rec?.wanita, 'Wanita');
 
       if (statusFilter === 'complete' && !(priaOk && wanitaOk)) return false;
       if (statusFilter === 'partial' && !((priaOk || wanitaOk) && !(priaOk && wanitaOk))) return false;
@@ -194,8 +200,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
         const matchText =
           o.name.toLowerCase().includes(q) ||
           areaName.includes(q) ||
-          sideMatchesSearch(rec?.pria, q) ||
-          sideMatchesSearch(rec?.wanita, q);
+          sideMatchesSearch(rec?.pria, q, true) ||
+          sideMatchesSearch(rec?.wanita, q, false);
         if (!matchText) return false;
       }
 
@@ -235,8 +241,8 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
 
     filteredOutlets.forEach((o) => {
       const rec = assetByOutletId.get(resolveMigratedOutletId(o.id));
-      const pOk = StorageService.isToiletAssetSideComplete(rec?.pria);
-      const wOk = StorageService.isToiletAssetSideComplete(rec?.wanita);
+      const pOk = StorageService.isToiletAssetSideComplete(rec?.pria, 'Pria');
+      const wOk = StorageService.isToiletAssetSideComplete(rec?.wanita, 'Wanita');
       if (pOk) priaFilledCount++;
       if (wOk) wanitaFilledCount++;
       if (pOk && wOk) completeOutlets++;
@@ -249,7 +255,6 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
       }
       if (rec?.wanita) {
         closetWanita += getCategoryTotal(rec.wanita.closet);
-        urinoirWanita += getCategoryTotal(rec.wanita.urinoir);
         wastafelWanita += getCategoryTotal(rec.wanita.wastafel);
         kranWanita += getCategoryTotal(rec.wanita.kran);
       }
@@ -749,8 +754,7 @@ export const ToiletAssetsView: React.FC<ToiletAssetsViewProps> = ({
             {stats.urinoirTotal.toLocaleString('id-ID')}
           </div>
           <p className="text-[11px] font-semibold text-slate-600 mt-1 tabular-nums">
-            Pria: <strong>{stats.urinoirPria}</strong> &middot; Wanita:{' '}
-            <strong>{stats.urinoirWanita}</strong>
+            Khusus Toilet Pria: <strong>{stats.urinoirPria}</strong>
           </p>
         </div>
 

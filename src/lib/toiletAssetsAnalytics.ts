@@ -240,8 +240,8 @@ export function computeToiletAssetAnalytics(
   for (const outlet of outlets) {
     const normId = resolveMigratedOutletId(outlet.id);
     const rec = assetByOutletId.get(normId);
-    const priaOk = StorageService.isToiletAssetSideComplete(rec?.pria);
-    const wanitaOk = StorageService.isToiletAssetSideComplete(rec?.wanita);
+    const priaOk = StorageService.isToiletAssetSideComplete(rec?.pria, 'Pria');
+    const wanitaOk = StorageService.isToiletAssetSideComplete(rec?.wanita, 'Wanita');
     const isComplete = priaOk && wanitaOk;
     const isPartial = (priaOk || wanitaOk) && !isComplete;
 
@@ -254,7 +254,7 @@ export function computeToiletAssetAnalytics(
     const cP = getCategoryTotal(rec?.pria?.closet);
     const cW = getCategoryTotal(rec?.wanita?.closet);
     const uP = getCategoryTotal(rec?.pria?.urinoir);
-    const uW = getCategoryTotal(rec?.wanita?.urinoir);
+    const uW = 0;
     const wP = getCategoryTotal(rec?.pria?.wastafel);
     const wW = getCategoryTotal(rec?.wanita?.wastafel);
     const kP = getCategoryTotal(rec?.pria?.kran);
@@ -272,7 +272,6 @@ export function computeToiletAssetAnalytics(
     addBrandCounts(brandMaps.closet, rec?.pria?.closet, 'pria');
     addBrandCounts(brandMaps.closet, rec?.wanita?.closet, 'wanita');
     addBrandCounts(brandMaps.urinoir, rec?.pria?.urinoir, 'pria');
-    addBrandCounts(brandMaps.urinoir, rec?.wanita?.urinoir, 'wanita');
     addBrandCounts(brandMaps.wastafel, rec?.pria?.wastafel, 'pria');
     addBrandCounts(brandMaps.wastafel, rec?.wanita?.wastafel, 'wanita');
     addBrandCounts(brandMaps.kran, rec?.pria?.kran, 'pria');
@@ -281,7 +280,6 @@ export function computeToiletAssetAnalytics(
     addBrandCounts(brandMaps.overall, rec?.pria?.closet, 'pria');
     addBrandCounts(brandMaps.overall, rec?.wanita?.closet, 'wanita');
     addBrandCounts(brandMaps.overall, rec?.pria?.urinoir, 'pria');
-    addBrandCounts(brandMaps.overall, rec?.wanita?.urinoir, 'wanita');
     addBrandCounts(brandMaps.overall, rec?.pria?.wastafel, 'pria');
     addBrandCounts(brandMaps.overall, rec?.wanita?.wastafel, 'wanita');
     addBrandCounts(brandMaps.overall, rec?.pria?.kran, 'pria');

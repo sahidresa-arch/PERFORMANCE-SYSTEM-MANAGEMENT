@@ -1609,7 +1609,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       setErrorMessage(
         missingNewOnly
           ? `Tidak dapat submit form ceklis! Mohon lengkapi pertanyaan baru Data Aset ${missingFieldsLabel} untuk Toilet ${formToiletType} terlebih dahulu.`
-          : `Tidak dapat submit form ceklis! Outlet ${selectedOutlet.name} wajib mengisi Data Aset Toilet ${formToiletType} (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) terlebih dahulu.`
+          : `Tidak dapat submit form ceklis! Outlet ${selectedOutlet.name} wajib mengisi Data Aset Toilet ${formToiletType} (${
+              formToiletType === 'Pria'
+                ? 'Closet, Urinoir, Wastafel, Kran, dan Bidet Closet'
+                : 'Closet, Wastafel, Kran, dan Bidet Closet'
+            }) terlebih dahulu.`
       );
 
       let pendingRecord: ToiletInspectionRecord | undefined;
@@ -3237,7 +3241,10 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 );
                 const sideData =
                   formToiletType === 'Pria' ? existingAsset?.pria : existingAsset?.wanita;
-                const assetFilled = StorageService.isToiletAssetSideComplete(sideData);
+                const assetFilled = StorageService.isToiletAssetSideComplete(
+                  sideData,
+                  formToiletType
+                );
                 const missingKran = Boolean(sideData?.closet && !sideData?.kran);
                 const missingBidet = Boolean(sideData?.closet && !sideData?.bidet);
                 const missingNewOnly = missingKran || missingBidet;
@@ -3247,13 +3254,16 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 ]
                   .filter(Boolean)
                   .join(' & ');
+                const categoryListLabel =
+                  formToiletType === 'Pria'
+                    ? 'Closet, Urinoir, Wastafel, Kran, & Bidet Closet'
+                    : 'Closet, Wastafel, Kran, & Bidet Closet';
                 return assetFilled ? (
                   <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center space-x-2.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      Data Aset <strong>Toilet {formToiletType}</strong> (Closet, Urinoir, Wastafel,
-                      Kran, &amp; Bidet Closet) untuk outlet ini sudah lengkap. Anda dapat langsung
-                      mengirim Show {formShowNumber}.
+                      Data Aset <strong>Toilet {formToiletType}</strong> ({categoryListLabel}) untuk
+                      outlet ini sudah lengkap. Anda dapat langsung mengirim Show {formShowNumber}.
                     </span>
                   </div>
                 ) : (
@@ -3268,7 +3278,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                         </strong>{' '}
                         {missingNewOnly
                           ? `Mohon lengkapi data ${missingNewLabel} untuk Toilet ${formToiletType}. Form ceklis Show ${formShowNumber} belum bisa disubmit sebelum dilengkapi.`
-                          : `Outlet ini belum mengisi jumlah & merk Closet, Urinoir, Wastafel, Kran, serta jenis Bidet Closet (Jet/Eco Washer) untuk Toilet ${formToiletType}. Form ceklis tidak bisa disubmit sebelum dilengkapi.`}
+                          : `Outlet ini belum mengisi jumlah & merk ${
+                              formToiletType === 'Pria'
+                                ? 'Closet, Urinoir, Wastafel, Kran'
+                                : 'Closet, Wastafel, Kran'
+                            }, serta jenis Bidet Closet (Jet/Eco Washer) untuk Toilet ${formToiletType}. Form ceklis tidak bisa disubmit sebelum dilengkapi.`}
                       </span>
                     </div>
                     <button
@@ -4450,7 +4464,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             setAssetModalState(null);
             if (wasPending) {
               setErrorMessage(
-                `Form ceklis belum disubmit! Wajib mengisi Data Aset Toilet ${tType} (Closet, Urinoir, Wastafel, Kran, dan Bidet Closet) terlebih dahulu.`
+                `Form ceklis belum disubmit! Wajib mengisi Data Aset Toilet ${tType} (${
+                  tType === 'Pria'
+                    ? 'Closet, Urinoir, Wastafel, Kran, dan Bidet Closet'
+                    : 'Closet, Wastafel, Kran, dan Bidet Closet'
+                }) terlebih dahulu.`
               );
             }
           }}
