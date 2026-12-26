@@ -2942,6 +2942,26 @@ export async function pullToiletDamageHistoryNow(): Promise<boolean> {
   }
 }
 
+export async function pullInspectionHiddenOutletsNow(): Promise<boolean> {
+  const prevBypass = forceBypassSupaMetaSkip;
+  forceBypassSupaMetaSkip = true;
+  try {
+    return await mergeRemoteAdditionalModulesToLocal(['__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__']);
+  } finally {
+    forceBypassSupaMetaSkip = prevBypass;
+  }
+}
+
+export async function pullOutletsAndAreasNow(): Promise<boolean> {
+  const prevBypass = forceBypassSupaMetaSkip;
+  forceBypassSupaMetaSkip = true;
+  try {
+    return await mergeRemoteOutletsAndAreasToLocal();
+  } finally {
+    forceBypassSupaMetaSkip = prevBypass;
+  }
+}
+
 function hasFilledMaintenanceMonths(rec: any): boolean {
   if (!rec || !rec.months || typeof rec.months !== 'object') return false;
   return Object.values(rec.months).some(
@@ -3394,7 +3414,7 @@ export async function mergeRemoteAdditionalModulesToLocal(
 let hasCompletedInitialPull = false;
 let isPullInFlight = false;
 let lastDeltaPullMs = 0;
-const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 120000 : 180000;
+const MIN_PULL_COOLDOWN_MS = isPreviewBridgeHost() ? 30000 : 45000;
 
 const activeSyncProfile = {
   isAuthenticated: false,

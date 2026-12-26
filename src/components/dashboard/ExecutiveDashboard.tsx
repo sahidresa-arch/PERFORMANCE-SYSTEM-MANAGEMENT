@@ -80,7 +80,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       }
     });
     return merged;
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncTick]);
 
   const hiddenOutletIdSet = useMemo(
     () => new Set(StorageService.getInspectionHiddenOutletIds()),
@@ -111,7 +112,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           !hiddenOutletIdSet.has(resolveMigratedOutletId(o.id))
       )
       .sort(compareOutletsPairedOrder);
-  }, [hiddenOutletIdSet]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenOutletIdSet, syncTick]);
 
   const filteredOutlets = useMemo(() => {
     let list = allOutlets;

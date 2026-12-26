@@ -199,6 +199,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   useEffect(() => {
     setViewMode(initialMode);
   }, [initialMode]);
+  const [outletCatalogRev, setOutletCatalogRev] = useState(0);
   const areas = useMemo(() => {
     const base = StorageService.getAreas();
     const merged = [...base];
@@ -214,7 +215,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
     });
     return merged;
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outletCatalogRev]);
   const roleStr = String(currentUser?.role || '').toLowerCase();
   const isManagerOrCleaner = Boolean(
     (roleStr === 'manager' || roleStr === 'cleaner' || roleStr === 'outlet' || roleStr === 'outlet_manager') &&
@@ -261,8 +263,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   const [cloudRecoveryDate, setCloudRecoveryDate] = useState<string>(selectedDate);
 
   const reloadHiddenOutlets = useCallback(() => {
-    setHiddenOutletIds(
-      StorageService.getInspectionHiddenOutletIds().map((id) => resolveMigratedOutletId(id))
+    const next = StorageService.getInspectionHiddenOutletIds().map((id) =>
+      resolveMigratedOutletId(id)
+    );
+    setHiddenOutletIds((prev) =>
+      prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next
     );
   }, []);
 
@@ -296,7 +301,8 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       }
     });
     return merged.sort(compareOutletsPairedOrder);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outletCatalogRev]);
 
   const rawOutlets = useMemo(
     () =>
@@ -477,8 +483,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
     setDamageHistory(StorageService.getToiletDamageHistory());
   }, []);
 
+  const hiddenOutletIdSetRef = useRef(hiddenOutletIdSet);
+  hiddenOutletIdSetRef.current = hiddenOutletIdSet;
+
   // Load inspections from storage
   const reloadInspections = useCallback((forceReload = false) => {
+    const activeHiddenSet = hiddenOutletIdSetRef.current;
     const list = StorageService.getInspections(forceReload)
       .filter((ins: ToiletInspectionRecord) => {
         const normId = resolveMigratedOutletId(ins.outletId);
@@ -487,7 +497,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           ins.outletId !== 'hs-aeon-sentul-xxi' &&
           ins.outletId !== 'hs-margo-city-xxi' &&
           ins.outletId !== 'premiere-pesona-square-xxi' &&
-          !hiddenOutletIdSet.has(normId)
+          !activeHiddenSet.has(normId)
         );
       })
       .map((ins) => ({
@@ -495,7 +505,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         outletId: resolveMigratedOutletId(ins.outletId),
       }));
     setInspections(list);
-  }, [selectedDate, hiddenOutletIdSet]);
+  }, [selectedDate]);
 
   useEffect(() => {
     reloadInspections(false);
@@ -760,8 +770,39 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   }, []);
 
   const refreshPendingSyncCount = useCallback(() => {
-    setPendingSyncIds(StorageService.getPendingInspectionSyncIds());
+    const next = StorageService.getPendingInspectionSyncIds();
+    setPendingSyncIds((prev) =>
+      prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next
+    );
   }, []);
+
+  const reloadInspectionsRef = useRef(reloadInspections);
+  reloadInspectionsRef.current = reloadInspections;
+  const reloadToiletAssetsRef = useRef(reloadToiletAssets);
+  reloadToiletAssetsRef.current = reloadToiletAssets;
+  const reloadDamageHistoryRef = useRef(reloadDamageHistory);
+  reloadDamageHistoryRef.current = reloadDamageHistory;
+  const reloadHiddenOutletsRef = useRef(reloadHiddenOutlets);
+  reloadHiddenOutletsRef.current = reloadHiddenOutlets;
+  const refreshPendingSyncCountRef = useRef(refreshPendingSyncCount);
+  refreshPendingSyncCountRef.current = refreshPendingSyncCount;
+
+  const handleOpenManageOutletsModal = useCallback(() => {
+    setManageOutletTab(hiddenOutletsList.length > 0 ? 'hidden' : 'active');
+    setManageOutletSearch('');
+    setIsManageOutletsModalOpen(true);
+    import('../../lib/supabase')
+      .then(async (m) => {
+        if (m.isWorkerRateLimited?.()) return;
+        const [hiddenChanged, outletsChanged] = await Promise.all([
+          m.pullInspectionHiddenOutletsNow?.(),
+          m.pullOutletsAndAreasNow?.(),
+        ]);
+        if (hiddenChanged) reloadHiddenOutletsRef.current();
+        if (outletsChanged) setOutletCatalogRev((r) => r + 1);
+      })
+      .catch(() => {});
+  }, [hiddenOutletsList.length]);
 
   const handleManualInspectionSync = async () => {
     setIsSyncingLive(true);
@@ -784,8 +825,12 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
         m.mergeRemoteInspectionsToLocal(true),
         m.pullToiletAssetsNow(),
         m.pullToiletDamageHistoryNow(),
+        m.pullInspectionHiddenOutletsNow(),
+        m.pullOutletsAndAreasNow(),
       ]);
       StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
+      setOutletCatalogRev((r) => r + 1);
+      reloadHiddenOutlets();
       reloadInspections();
       reloadToiletAssets();
       reloadDamageHistory();
@@ -811,10 +856,11 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
   };
 
   useEffect(() => {
-    reloadInspections();
-    reloadToiletAssets();
-    reloadDamageHistory();
-    refreshPendingSyncCount();
+    let isMounted = true;
+    reloadInspectionsRef.current();
+    reloadToiletAssetsRef.current();
+    reloadDamageHistoryRef.current();
+    refreshPendingSyncCountRef.current();
     setIsSyncingLive(true);
     const outletToHeal =
       isManagerOrCleaner && currentUser?.outletId ? currentUser.outletId : undefined;
@@ -829,26 +875,36 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
             }
           }
           if (!m.isWorkerRateLimited()) {
-            const [dateChanged] = await Promise.all([
+            const [dateChanged, , hiddenChanged, outletsChanged] = await Promise.all([
               m.mergeRemoteInspectionsForDateToLocal(selectedDate, false, outletToHeal),
               m.pullAllRemoteToLocal(false),
+              m.pullInspectionHiddenOutletsNow?.(),
+              m.pullOutletsAndAreasNow?.(),
             ]);
-            if (dateChanged) reloadInspections();
+            if (!isMounted) return;
+            if (hiddenChanged) reloadHiddenOutletsRef.current();
+            if (outletsChanged) setOutletCatalogRev((r) => r + 1);
+            if (dateChanged) reloadInspectionsRef.current();
           }
+          if (!isMounted) return;
           StorageService.backfillDamageHistoryFromInspections({ skipSync: true });
-          reloadInspections();
-          reloadToiletAssets();
-          reloadDamageHistory();
-          reloadHiddenOutlets();
-          refreshPendingSyncCount();
+          reloadInspectionsRef.current();
+          reloadToiletAssetsRef.current();
+          reloadDamageHistoryRef.current();
+          reloadHiddenOutletsRef.current();
+          refreshPendingSyncCountRef.current();
         } finally {
-          setIsSyncingLive(false);
-          setHasSyncedRemoteAssets(true);
+          if (isMounted) {
+            setIsSyncingLive(false);
+            setHasSyncedRemoteAssets(true);
+          }
         }
       })
       .catch(() => {
-        setIsSyncingLive(false);
-        setHasSyncedRemoteAssets(true);
+        if (isMounted) {
+          setIsSyncingLive(false);
+          setHasSyncedRemoteAssets(true);
+        }
       });
 
     const retryPendingInterval = setInterval(() => {
@@ -862,7 +918,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           if (outletToHeal) {
             await m.pushLocalInspectionsForOutletDate(outletToHeal, selectedDate).catch(() => false);
           }
-          refreshPendingSyncCount();
+          refreshPendingSyncCountRef.current();
         })
         .catch(() => {});
     }, 60000);
@@ -871,39 +927,44 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
       const isNativeStorageEvent = e instanceof StorageEvent;
       if (isNativeStorageEvent) {
         StorageService.invalidateInspectionsCache();
-        reloadInspections(true);
-        reloadToiletAssets();
-        reloadDamageHistory();
-        reloadHiddenOutlets();
-        refreshPendingSyncCount();
+        setOutletCatalogRev((r) => r + 1);
+        reloadInspectionsRef.current(true);
+        reloadToiletAssetsRef.current();
+        reloadDamageHistoryRef.current();
+        reloadHiddenOutletsRef.current();
+        refreshPendingSyncCountRef.current();
         return;
       }
       const type = e?.detail?.type;
+      if (!type || type === 'outlets' || type === 'areas' || type === 'vault-restored' || type === 'all-reset') {
+        setOutletCatalogRev((r) => r + 1);
+      }
       if (!type || type === 'inspection' || type === 'all-reset') {
-        reloadInspections(type === 'all-reset');
+        reloadInspectionsRef.current(type === 'all-reset');
       }
       if (!type || type === 'toilet-assets' || type === 'all-reset') {
-        reloadToiletAssets();
+        reloadToiletAssetsRef.current();
       }
       if (!type || type === 'toilet-damage-history' || type === 'all-reset') {
-        reloadDamageHistory();
+        reloadDamageHistoryRef.current();
       }
-      if (!type || type === 'inspection-hidden-outlets' || type === 'all-reset') {
-        reloadHiddenOutlets();
+      if (!type || type === 'inspection-hidden-outlets' || type === 'vault-restored' || type === 'all-reset') {
+        reloadHiddenOutletsRef.current();
       }
       if (!type || type === 'inspection' || type === 'inspection-sync-status' || type === 'all-reset') {
-        refreshPendingSyncCount();
+        refreshPendingSyncCountRef.current();
       }
     };
 
     window.addEventListener('cinema-xxi-storage-update', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
     return () => {
+      isMounted = false;
       clearInterval(retryPendingInterval);
       window.removeEventListener('cinema-xxi-storage-update', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
     };
-  }, [selectedDate, formOutletId, isManagerOrCleaner, currentUser?.outletId, reloadInspections, reloadToiletAssets, reloadDamageHistory, reloadHiddenOutlets, refreshPendingSyncCount]);
+  }, [selectedDate, isManagerOrCleaner, currentUser?.outletId]);
 
   // Munculkan kembali pertanyaan Data Aset Toilet secara otomatis bagi outlet/sisi toilet (Pria/Wanita)
   // yang BELUM mengisi data asset hingga hari ini (tidak akan muncul bagi yang sudah mengisi).
@@ -3290,11 +3351,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
           onOpenDriveSetup={() => setIsDriveSetupOpen(true)}
           canManageOutlets={canManageInspectionOutlets}
           hiddenOutletsCount={hiddenOutletsList.length}
-          onOpenManageOutlets={() => {
-            setManageOutletTab(hiddenOutletsList.length > 0 ? 'hidden' : 'active');
-            setManageOutletSearch('');
-            setIsManageOutletsModalOpen(true);
-          }}
+          onOpenManageOutlets={handleOpenManageOutletsModal}
         />
       )}
 
@@ -4089,11 +4146,7 @@ export const ToiletInspection: React.FC<ToiletInspectionProps> = ({
                 {canManageInspectionOutlets && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setManageOutletTab(hiddenOutletsList.length > 0 ? 'hidden' : 'active');
-                      setManageOutletSearch('');
-                      setIsManageOutletsModalOpen(true);
-                    }}
+                    onClick={handleOpenManageOutletsModal}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-400 text-slate-700 hover:text-amber-900 text-xs font-extrabold transition cursor-pointer shadow-2xs"
                     title="Atur daftar outlet yang tampil di Dashboard Higienitas & Form Inspeksi Toilet"
                   >
