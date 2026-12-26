@@ -593,6 +593,14 @@ async function d1HydrateKeys(
               table === 'cinema_sales' && existing
                 ? smartMergeSalesRow(existing, record)
                 : record;
+          } else if (
+            table === 'cinema_sales' &&
+            existing &&
+            (MERGE_BY_ID_ROWS.has(id) ||
+              id.startsWith('__INSP_DATE_') ||
+              id === '__SYSTEM_SYNC_INSPECTION_HIDDEN_OUTLETS__')
+          ) {
+            store[table][id] = smartMergeSalesRow(record, existing);
           }
         }
       } catch {
@@ -893,7 +901,13 @@ async function persistEdgeStore(
     }
   };
 
-  if (ctx && typeof ctx.waitUntil === 'function') {
+  const shouldAwaitSync =
+    Boolean(env?.DB || env?.SYNC_DB) &&
+    Array.isArray(dirtyEntries) &&
+    dirtyEntries.length > 0 &&
+    dirtyEntries.length <= 20;
+
+  if (!shouldAwaitSync && ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(saveTask());
   } else {
     await saveTask();
@@ -935,7 +949,8 @@ export default {
             return new Response(
               JSON.stringify({
                 online: true,
-                engine: 'Cloudflare Worker Edge Sync Engine + Hybrid Offline-First',
+                d1Active: true,
+                engine: 'Cloudflare Worker Edge Sync Engine + D1 SQLite',
                 connectedDevices: 2,
                 salesKeys: counts.salesKeys,
                 timestamp: new Date().toISOString(),
@@ -948,6 +963,7 @@ export default {
         return new Response(
           JSON.stringify({
             online: true,
+            d1Active: false,
             engine: 'Cloudflare Worker Edge Sync Engine + Hybrid Offline-First',
             connectedDevices: 2,
             salesKeys: Object.keys(store.cinema_sales).length,

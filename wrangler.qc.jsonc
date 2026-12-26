@@ -11,6 +11,13 @@
       "service": "performance-system-management"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cinema-xxi-sync-db",
+      "database_id": "b378c184-e7aa-4229-8da7-4b06128541ac"
+    }
+  ],
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",
