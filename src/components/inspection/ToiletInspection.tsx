@@ -170,16 +170,29 @@ const PHOTO_TRIAL_OUTLET_IDS = new Set([
   'apar-extra-premiere-alam-sutera-xxi',
   'apar-extra-imax-alam-sutera-xxi',
   'the-park-sawangan-xxi',
+  'margo-city-xxi',
+  'premiere-margo-city-xxi',
+  'pesona-square-xxi',
+  'citymall-cimanggis-xxi',
+  'plaza-jambu-dua-xxi',
+  'q-square-xxi',
   'ciplaz-parung-xxi',
   'deluxe-ciplaz-parung-xxi',
   'apar-extra-ciplaz-parung-xxi',
   'apar-extra-deluxe-ciplaz-parung-xxi',
+  'depok-xxi',
+  'cibinong-xxi',
+  'living-world-kota-wisata-xxi',
+  'metmall-cileungsi-xxi',
 ]);
 
 const isPhotoTrialOutlet = (
-  outlet?: { id?: string | null; name?: string | null } | null
+  outlet?: { id?: string | null; name?: string | null; areaId?: string | null } | null
 ): boolean => {
   if (!outlet) return false;
+  if ((outlet.areaId || '').trim().toLowerCase() === 'area-bogor-1-depok') {
+    return true;
+  }
   const rawId = (outlet.id || '').trim().toLowerCase();
   const migratedId = resolveMigratedOutletId(outlet.id).toLowerCase();
   const upperName = (outlet.name || '').trim().toUpperCase();
